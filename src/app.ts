@@ -9,6 +9,7 @@ import { Type as T } from 'typebox';
 import type { Chain } from './chain.js';
 import type { Config } from './config.js';
 import { transaction, type Db } from './db.js';
+import { deviceRoutes } from './devices.js';
 import { giftRoutes } from './gifts.js';
 import { groupRoutes, leave } from './groups.js';
 import { queue } from './outbox.js';
@@ -148,6 +149,8 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
       await q.query('delete from pots where owner = $1', [address]);
       await q.query('delete from notes where sender = $1', [address]);
       await q.query('delete from cards where giver = $1', [address]);
+      await q.query('delete from devices where owner = $1', [address]);
+      await q.query('delete from pushes where owner = $1', [address]);
       await q.query('delete from owners where address = $1', [address]);
     });
     reply.clearCookie(cookieName, cookieOptions);
@@ -167,7 +170,7 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   });
 
   /** What is switched on, so the app never offers something that can't happen yet. */
-  app.get('/v1/features', { schema: { response: answers(T.Object({ emails: T.Boolean() })) } }, async () => ({ emails: config.mail.provider !== 'off' }));
+  app.get('/v1/features', { schema: { response: answers(T.Object({ emails: T.Boolean(), push: T.Union([T.String(), T.Null()]) })) } }, async () => ({ emails: config.mail.provider !== 'off', push: config.push?.publicKey ?? null }));
 
   /** For showing amounts in other currencies. Savings are always USDC. */
   app.get('/v1/rates', { schema: { response: answers(T.Object({ perUsd: T.Record(T.String(), T.Number()), sourceAt: T.Integer() })) } }, async () => {
@@ -353,5 +356,6 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   const tools = { owner, problem: (status: number, code: string, message: string) => new Problem(status, code, message), tight, answers: answers as never, done };
   groupRoutes(app as never, { config, db, chain, secrets }, tools);
   giftRoutes(app as never, { config, db, chain, secrets }, tools);
+  deviceRoutes(app as never, { config, db, chain, secrets }, tools);
   return app;
 }
