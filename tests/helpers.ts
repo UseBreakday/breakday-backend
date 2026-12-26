@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Keypair, Networks, TransactionBuilder } from '@stellar/stellar-sdk';
 import { buildApp } from '../src/app.js';
-import type { Chain, Page, RawEvent, Vault } from '../src/chain.js';
+import { SECOND, type Chain, type Gift, type Page, type RawEvent, type Vault } from '../src/chain.js';
 import { readConfig } from '../src/config.js';
 import { connect, migrate } from '../src/db.js';
 import type { Email } from '../src/mailer.js';
@@ -10,10 +10,11 @@ import { Secrets } from '../src/secrets.js';
 import { Sender } from '../src/sender.js';
 
 export const CONTRACT = 'CDNW44BQFC3Z2P3C4VS66YCPOQME3M32WVJF7ZFL3LKDFUNAJFGIBGAV';
+export const VAULTS = 'CCILSO3W3TLQHSCKO23IOR75WZUMI7ALKVVWF55ZIRI7PXABMOZHVT5G';
 export const WEB = 'http://localhost:5173';
 export const env = (more: Record<string, string> = {}) => ({
   NODE_ENV: 'test', DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres', WEB_URL: WEB, API_URL: 'http://localhost:8080',
-  RPC_URL: 'http://localhost:1', CONTRACT_ID: CONTRACT, CONTRACT_START_LEDGER: '100', SEP10_SIGNING_SECRET: Keypair.random().secret(),
+  RPC_URL: 'http://localhost:1', CONTRACT_ID: CONTRACT, VAULTS_CONTRACT_ID: VAULTS, CONTRACT_START_LEDGER: '100', SEP10_SIGNING_SECRET: Keypair.random().secret(),
   EMAIL_ENCRYPTION_KEY: `1:${randomBytes(32).toString('base64')}`, HASH_KEY: randomBytes(32).toString('base64'), ...more,
 });
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -25,6 +26,8 @@ export class FakeChain implements Chain {
   size = 100;
   list: RawEvent[] = [];
   vaults = new Map<string, Vault>();
+  gifts = new Map<string, Gift>();
+  async gift(giver: string, id: number) { return this.gifts.get(`${giver}/${id}`) ?? null; }
   async passphrase() { return Networks.TESTNET; }
   async ledgers() { return { latest: this.latest, oldest: this.oldest }; }
   async vault(owner: string, id: number) { return this.vaults.get(`${owner}/${id}`) ?? null; }
@@ -33,7 +36,7 @@ export class FakeChain implements Chain {
     return { events, full, latestLedger: this.latest, oldestLedger: this.oldest, cursor: full ? events.at(-1)!.id : `${String(this.latest).padStart(19, '0')}-9999999999` };
   }
   put(owner: string, id: number, more: Partial<Vault> = {}): Vault {
-    const v: Vault = { id, name: 'Rent', kind: 0, target: 9_000_000_000n, balance: 250_000_000n, totalSaved: 250_000_000n, createdAt: nowSeconds() - 86_400, openAt: nowSeconds() + 60 * 86_400, earlyAt: null, closed: false, ...this.vaults.get(`${owner}/${id}`), ...more };
+    const v: Vault = { id, name: 'Rent', kind: 0, target: 9_000_000_000n, balance: 250_000_000n, totalSaved: 250_000_000n, createdAt: nowSeconds() - 86_400, openAt: nowSeconds() + 60 * 86_400, earlyAt: null, closed: false, rule: { tag: 'Wait', percent: null }, accepting: false, ...this.vaults.get(`${owner}/${id}`), ...more };
     this.vaults.set(`${owner}/${id}`, v);
     return v;
   }
@@ -43,6 +46,8 @@ export class FakeChain implements Chain {
     this.list.push(e);
     return e;
   }
+  /** The same, from the second contract, which counts its own ids. */
+  emit2(type: string, owner: unknown, id: number, data: Record<string, unknown> = {}) { return this.emit(type, owner, id - SECOND, data, { contractId: VAULTS }); }
   ask(owner: string, id: number) { const earlyAt = nowSeconds() + 2 * 86_400; this.put(owner, id, { earlyAt }); this.emit('early_asked', owner, id, { early_at: BigInt(earlyAt) }); return earlyAt; }
   cancel(owner: string, id: number) { this.put(owner, id, { earlyAt: null }); this.emit('early_cancelled', owner, id); }
   open(owner: string, id: number) { const v = this.put(owner, id); this.put(owner, id, { closed: true, balance: 0n }); this.emit('opened', owner, id, { amount: v.totalSaved }); }

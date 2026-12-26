@@ -121,7 +121,7 @@ test('skips events that aren\'t what the contract writes, and carries on', async
   await w.reader.run();
   expect((await w.db.query('select amount from events')).rows).toEqual([{ amount: '7' }]);
   expect(w.logs.filter(l => l.includes('does not look like ours'))).toHaveLength(7);
-  expect(decode({ id: '1', contractId: CONTRACT, topics: ['opened', me.address, 3], data: null, at: 1, ledger: 1, txHash: 'x' }, CONTRACT)).toBeNull();
+  expect(decode({ id: '1', contractId: CONTRACT, topics: ['opened', me.address, 3], data: null, at: 1, ledger: 1, txHash: 'x' }, { contractId: CONTRACT, vaultsContractId: '' })).toBeNull();
 });
 test('reads many pages', async () => {
   const me = await w.signIn();

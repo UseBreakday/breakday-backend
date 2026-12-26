@@ -9,6 +9,7 @@ import { Type as T } from 'typebox';
 import type { Chain } from './chain.js';
 import type { Config } from './config.js';
 import { transaction, type Db } from './db.js';
+import { giftRoutes } from './gifts.js';
 import { groupRoutes, leave } from './groups.js';
 import { queue } from './outbox.js';
 import { readRates } from './rates.js';
@@ -144,6 +145,9 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
       await q.query('delete from outbox where owner = $1 and sent_at is null', [address]);
       for (const table of ['messages', 'friends', 'plans', 'skips', 'sessions'] as const) await q.query(`delete from ${table} where ${table === 'sessions' ? 'address' : 'owner'} = $1`, [address]);
       await leave(q, address);
+      await q.query('delete from pots where owner = $1', [address]);
+      await q.query('delete from notes where sender = $1', [address]);
+      await q.query('delete from cards where giver = $1', [address]);
       await q.query('delete from owners where address = $1', [address]);
     });
     reply.clearCookie(cookieName, cookieOptions);
@@ -346,6 +350,8 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     });
     return reply.code(204).send(null);
   });
-  groupRoutes(app as never, { config, db, chain, secrets }, { owner, problem: (status, code, message) => new Problem(status, code, message), tight, answers: answers as never, done });
+  const tools = { owner, problem: (status: number, code: string, message: string) => new Problem(status, code, message), tight, answers: answers as never, done };
+  groupRoutes(app as never, { config, db, chain, secrets }, tools);
+  giftRoutes(app as never, { config, db, chain, secrets }, tools);
   return app;
 }

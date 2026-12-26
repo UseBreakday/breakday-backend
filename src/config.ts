@@ -14,6 +14,8 @@ export interface Config {
   passphrase: string;
   rpcUrl: string;
   contractId: string;
+  /** The second contract, with more rules and gifts. Empty leaves it out. */
+  vaultsContractId: string;
   startLedger: number;
   signer: Keypair;
   homeDomain: string;
@@ -67,6 +69,9 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const contractId = text('CONTRACT_ID');
   if (contractId && !StrKey.isValidContract(contractId)) wrong.push("CONTRACT_ID isn't a contract address");
 
+  const vaultsContractId = env.VAULTS_CONTRACT_ID?.trim() ?? '';
+  if (vaultsContractId && (!StrKey.isValidContract(vaultsContractId) || vaultsContractId === contractId)) wrong.push("VAULTS_CONTRACT_ID isn't the address of the second contract");
+
   let signer = Keypair.random();
   const secret = text('SEP10_SIGNING_SECRET');
   if (secret) {
@@ -106,6 +111,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     passphrase,
     rpcUrl: url('RPC_URL'),
     contractId,
+    vaultsContractId,
     startLedger: number('CONTRACT_START_LEDGER', '1', 4_294_967_295),
     signer,
     homeDomain: text('HOME_DOMAIN', new URL(webUrl).host),

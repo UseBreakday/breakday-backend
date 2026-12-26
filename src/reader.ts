@@ -1,4 +1,4 @@
-import { decode, type Chain, type Vault, type VaultEvent } from './chain.js';
+import { decode, ignored, type Chain, type Vault, type VaultEvent } from './chain.js';
 import type { Config } from './config.js';
 import { transaction, type Db, type Q } from './db.js';
 import { queue } from './outbox.js';
@@ -8,7 +8,7 @@ export interface Log { info(o: object, m: string): void; warn(o: object, m: stri
 
 /** Follows the contract's events, keeps history, and lines up messages about them. */
 export class Reader {
-  constructor(private readonly db: Db, private readonly chain: Chain, private readonly config: Pick<Config, 'contractId' | 'startLedger'>, private readonly log: Log) {}
+  constructor(private readonly db: Db, private readonly chain: Chain, private readonly config: Pick<Config, 'contractId' | 'vaultsContractId' | 'startLedger'>, private readonly log: Log) {}
 
   /** Reads until it has caught up. Returns how many new events it saved. */
   async run(): Promise<number> {
@@ -39,9 +39,9 @@ export class Reader {
 
     const events: VaultEvent[] = [];
     for (const raw of page.events) {
-      const event = decode(raw, this.config.contractId);
+      const event = decode(raw, this.config);
       if (event) events.push(event);
-      else this.log.warn({ eventId: raw.id }, 'Skipped an event that does not look like ours');
+      else if (!ignored(raw, this.config)) this.log.warn({ eventId: raw.id }, 'Skipped an event that does not look like ours');
     }
     // The contract's own answer is the state we keep. Events only add history and messages.
     const touched = new Map(events.map(e => [`${e.owner}/${e.vaultId}`, { owner: e.owner, id: e.vaultId }]));
@@ -67,8 +67,8 @@ export class Reader {
 
   private async save(q: Q, e: VaultEvent): Promise<boolean> {
     const r = await q.query(
-      'insert into events (id, owner, vault_id, type, amount, at, ledger, tx_hash) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (id) do nothing',
-      [e.id, e.owner, e.vaultId, e.type, e.amount?.toString() ?? null, e.at, e.ledger, e.txHash],
+      'insert into events (id, owner, vault_id, type, amount, at, ledger, tx_hash, sender) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (id) do nothing',
+      [e.id, e.owner, e.vaultId, e.type, e.amount?.toString() ?? null, e.at, e.ledger, e.txHash, e.sender],
     );
     if (!r.rowCount) return false;
     const friend = (await q.query<{ id: string }>("select id from friends where owner = $1 and vault_id = $2 and removed_at is null and status = 'accepted'", [e.owner, e.vaultId])).rows[0];
