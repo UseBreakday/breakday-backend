@@ -9,6 +9,7 @@ import { Type as T } from 'typebox';
 import type { Chain } from './chain.js';
 import type { Config } from './config.js';
 import { transaction, type Db } from './db.js';
+import { groupRoutes, leave } from './groups.js';
 import { queue } from './outbox.js';
 import { readRates } from './rates.js';
 import type { Every } from './schedule.js';
@@ -142,6 +143,7 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     await transaction(db, async q => {
       await q.query('delete from outbox where owner = $1 and sent_at is null', [address]);
       for (const table of ['messages', 'friends', 'plans', 'skips', 'sessions'] as const) await q.query(`delete from ${table} where ${table === 'sessions' ? 'address' : 'owner'} = $1`, [address]);
+      await leave(q, address);
       await q.query('delete from owners where address = $1', [address]);
     });
     reply.clearCookie(cookieName, cookieOptions);
@@ -171,11 +173,11 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   });
 
   /* The owner's vaults */
-  app.get('/v1/vaults', { schema: { response: answers(T.Object({ vaults: T.Array(T.Object({ id: T.Integer(), friend: T.Union([T.Object({ firstName: T.String(), status: Status }), T.Null()]) })) })) } }, async req => {
+  app.get('/v1/vaults', { schema: { response: answers(T.Object({ vaults: T.Array(T.Object({ id: T.Integer(), friend: T.Union([T.Object({ firstName: T.String(), status: Status, shareProgress: T.Boolean(), shareAmount: T.Boolean(), alerts: T.Boolean(), link: T.Union([T.String(), T.Null()]) }), T.Null()]) })) })) } }, async req => {
     const address = await owner(req);
-    const r = await db.query<{ id: string; first_name_sealed: string | null; status: Status | null }>(
-      'select v.id, f.first_name_sealed, f.status from vaults v left join friends f on f.owner = v.owner and f.vault_id = v.id and f.removed_at is null where v.owner = $1 order by v.id limit 1000', [address]);
-    return { vaults: r.rows.map(v => ({ id: Number(v.id), friend: v.first_name_sealed && v.status ? { firstName: secrets.open(v.first_name_sealed), status: v.status } : null })) };
+    const r = await db.query<{ id: string; first_name_sealed: string | null; status: Status | null; share_progress: boolean; share_amount: boolean; email_sealed: string | null; token_sealed: string }>(
+      'select v.id, f.first_name_sealed, f.status, f.share_progress, f.share_amount, f.email_sealed, f.token_sealed from vaults v left join friends f on f.owner = v.owner and f.vault_id = v.id and f.removed_at is null where v.owner = $1 order by v.id limit 1000', [address]);
+    return { vaults: r.rows.map(v => ({ id: Number(v.id), friend: v.first_name_sealed && v.status ? { firstName: secrets.open(v.first_name_sealed), status: v.status, shareProgress: v.share_progress, shareAmount: v.share_amount, alerts: v.email_sealed !== null, link: v.email_sealed === null && v.status === 'invited' ? secrets.open(v.token_sealed) : null } : null })) };
   });
   const Name = (max: number) => T.String({ minLength: 1, maxLength: max, pattern: '\\S' });
   app.put('/v1/vaults/:id/friend', { ...tight(10), schema: { params: VaultId, body: T.Object({ firstName: Name(40), email: Email, ownerName: T.Optional(Name(40)) }), response: done } }, async (req, reply) => {
@@ -200,6 +202,25 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
       const friendId = f.rows[0]!.id;
       await queue(q, { once: `invite:${friendId}`, kind: 'invite', owner: address, vaultId: id, friendId });
     });
+    return reply.code(204).send(null);
+  });
+  /** An invitation the owner shares themselves, by WhatsApp or any other way. We learn no email from it. */
+  app.post('/v1/vaults/:id/friend/link', { ...tight(10), schema: { params: VaultId, body: T.Object({ firstName: Name(40), ownerName: Name(40) }, { additionalProperties: false }), response: answers(T.Object({ link: T.String() })) } }, async req => {
+    const address = await owner(req), { id } = req.params, vault = await chain.vault(address, id), token = secrets.token();
+    if (!vault) throw noVault();
+    if (vault.closed) throw new Problem(409, 'vault_opened', 'This vault has already been opened.');
+    await transaction(db, async q => {
+      await q.query('select pg_advisory_xact_lock(hashtext($1))', [`friends:${address}`]);
+      if (((await q.query("select 1 from friends where owner = $1 and created_at > now() - interval '1 day'", [address])).rowCount ?? 0) >= INVITES_A_DAY) throw new Problem(429, 'invite_limit', `You can invite ${INVITES_A_DAY} friends a day. Try again tomorrow.`);
+      await saveVault(q, address, vault);
+      await q.query('update friends set removed_at = now() where owner = $1 and vault_id = $2 and removed_at is null', [address, id]);
+      await q.query('insert into friends (owner, vault_id, first_name_sealed, owner_name_sealed, token_sealed, token_hash) values ($1,$2,$3,$4,$5,$6)', [address, id, secrets.seal(req.body.firstName.trim()), secrets.seal(req.body.ownerName.trim()), secrets.seal(token), secrets.hash('friend', token)]);
+    });
+    return { link: token };
+  });
+  app.put('/v1/vaults/:id/friend/share', { ...tight(30), schema: { params: VaultId, body: T.Object({ progress: T.Boolean(), amount: T.Boolean() }, { additionalProperties: false }), response: done } }, async (req, reply) => {
+    const r = await db.query('update friends set share_progress = $3, share_amount = $4 where owner = $1 and vault_id = $2 and removed_at is null', [await owner(req), req.params.id, req.body.progress, req.body.amount]);
+    if (!r.rowCount) throw new Problem(404, 'no_friend', 'This vault has no friend yet.');
     return reply.code(204).send(null);
   });
   app.delete('/v1/vaults/:id/friend', { schema: { params: VaultId, response: done } }, async (req, reply) => {
@@ -263,9 +284,9 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   });
 
   /* The friend, who has a private link and no account */
-  interface FriendRow { id: string; owner: string; vault_id: string; status: Status; first_name_sealed: string }
+  interface FriendRow { id: string; owner: string; vault_id: string; status: Status; first_name_sealed: string; email_sealed: string | null; share_progress: boolean; share_amount: boolean }
   const friendBy = async (token: string): Promise<FriendRow> => {
-    const r = (await db.query<FriendRow>('select id, owner, vault_id, status, first_name_sealed from friends where token_hash = $1 and removed_at is null', [secrets.hash('friend', token)])).rows[0];
+    const r = (await db.query<FriendRow>('select id, owner, vault_id, status, first_name_sealed, email_sealed, share_progress, share_amount from friends where token_hash = $1 and removed_at is null', [secrets.hash('friend', token)])).rows[0];
     if (!r) throw badLink();
     return r;
   };
@@ -275,9 +296,11 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     return v;
   };
   const State = T.Union([T.Literal('shut'), T.Literal('asked'), T.Literal('openable'), T.Literal('opened')]);
-  app.get('/v1/friend/:token', { ...tight(30), schema: { params: Token, response: answers(T.Object({ status: Status, friendFirstName: T.String(), vault: T.Object({ name: T.String(), openAt: T.Integer(), earlyAt: T.Union([T.Integer(), T.Null()]), state: State }) })) } }, async req => {
+  app.get('/v1/friend/:token', { ...tight(30), schema: { params: Token, response: answers(T.Object({ status: Status, friendFirstName: T.String(), alerts: T.Boolean(), vault: T.Object({ progress: T.Union([T.Integer(), T.Null()]), amount: T.Union([T.String(), T.Null()]), name: T.String(), openAt: T.Integer(), earlyAt: T.Union([T.Integer(), T.Null()]), state: State }) })) } }, async req => {
     const f = await friendBy(req.params.token), v = await vaultRow(f);
-    return { status: f.status, friendFirstName: secrets.open(f.first_name_sealed), vault: { name: v.name, openAt: Number(v.open_at), earlyAt: v.early_at === null ? null : Number(v.early_at), state: stateOf(v, Math.floor(Date.now() / 1000)) } };
+    // Only what the owner chose, and only once the friend has said yes.
+    const m = f.status === 'accepted' && (f.share_progress || f.share_amount) ? (await db.query<{ target: string; saved: string }>('select target, case when closed then total_saved else balance end as saved from vaults where owner = $1 and id = $2', [f.owner, f.vault_id])).rows[0]! : null;
+    return { status: f.status, friendFirstName: secrets.open(f.first_name_sealed), alerts: f.email_sealed !== null, vault: { progress: m && f.share_progress ? Math.min(100, Number(BigInt(m.saved) * 100n / BigInt(m.target))) : null, amount: m && f.share_amount ? m.saved : null, name: v.name, openAt: Number(v.open_at), earlyAt: v.early_at === null ? null : Number(v.early_at), state: stateOf(v, Math.floor(Date.now() / 1000)) } };
   });
   const answer = async (req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply, to: Status, from: Status[]) => {
     const f = await friendBy(req.params.token);
@@ -294,6 +317,23 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   app.post('/v1/friend/:token/accept', friendRoute, (req, reply) => answer(req, reply, 'accepted', ['invited']));
   app.post('/v1/friend/:token/decline', friendRoute, (req, reply) => answer(req, reply, 'declined', ['invited']));
   app.post('/v1/friend/:token/stop', friendRoute, (req, reply) => answer(req, reply, 'stopped', ['invited', 'accepted', 'declined']));
+  /**
+   * Someone who came by a shared link can ask for alerts. The owner knows that link too, so the address has to
+   * prove itself: the invitation goes there with a new private link, and nothing more is sent without a yes from it.
+   */
+  app.post('/v1/friend/:token/email', { ...tight(5), schema: { params: Token, body: T.Object({ email: Email }, { additionalProperties: false }), response: done } }, async (req, reply) => {
+    needsMail();
+    const f = await friendBy(req.params.token), email = req.body.email.toLowerCase(), hash = secrets.hash('friend-email', email), token = secrets.token();
+    if (f.email_sealed !== null || f.status !== 'accepted') throw new Problem(409, 'already_answered', 'Say yes to the invitation first.');
+    await transaction(db, async q => {
+      await q.query('select pg_advisory_xact_lock(hashtext($1))', [`friend-email:${hash}`]);
+      if (((await q.query("select 1 from friends where email_hash = $1 and created_at > now() - interval '1 day'", [hash])).rowCount ?? 0) >= INVITES_PER_PERSON) throw new Problem(429, 'invite_limit', 'That address has had enough invitations for today. Try again tomorrow.');
+      if ((await q.query("select 1 from friends where owner = $1 and vault_id = $2 and email_hash = $3 and status in ('declined', 'stopped')", [f.owner, f.vault_id, hash])).rowCount) throw new Problem(409, 'friend_said_no', 'That address asked not to get messages about this vault.');
+      await q.query("update friends set email_sealed = $2, email_hash = $3, token_sealed = $4, token_hash = $5, status = 'invited' where id = $1 and email_sealed is null", [f.id, secrets.seal(email), hash, secrets.seal(token), secrets.hash('friend', token)]);
+      await queue(q, { once: `invite:${f.id}`, kind: 'invite', owner: f.owner, vaultId: Number(f.vault_id), friendId: f.id });
+    });
+    return reply.code(204).send(null);
+  });
   app.post('/v1/friend/:token/messages', { ...tight(5), schema: { params: Token, body: T.Object({ text: Name(280) }), response: done } }, async (req, reply) => {
     const f = await friendBy(req.params.token);
     if (f.status !== 'accepted') throw new Problem(403, 'not_a_friend_yet', 'Say yes to the invitation first.');
@@ -306,5 +346,6 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     });
     return reply.code(204).send(null);
   });
+  groupRoutes(app as never, { config, db, chain, secrets }, { owner, problem: (status, code, message) => new Problem(status, code, message), tight, answers: answers as never, done });
   return app;
 }

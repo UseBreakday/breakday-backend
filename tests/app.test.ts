@@ -53,7 +53,7 @@ test('one owner can never see or change another\'s vault, even with the same id'
   expect((await w.call('GET', '/v1/vaults/0/history', { cookie: bola.cookie })).body.items).toEqual([]);
   expect((await w.call('GET', '/v1/vaults/0/messages', { cookie: bola.cookie })).body.messages).toEqual([]);
   await w.call('DELETE', '/v1/vaults/0/friend', { cookie: bola.cookie });
-  expect((await w.call('GET', '/v1/vaults', { cookie: ada.cookie })).body.vaults).toEqual([{ id: 0, friend: { firstName: 'Tobi', status: 'accepted' } }]);
+  expect((await w.call('GET', '/v1/vaults', { cookie: ada.cookie })).body.vaults).toMatchObject([{ id: 0, friend: { firstName: 'Tobi', status: 'accepted' } }]);
   expect((await w.call('GET', '/v1/vaults/0/messages', { cookie: ada.cookie })).body.messages).toMatchObject([{ text: 'For Ada', from: 'Tobi' }]);
   for (const path of ['history', 'messages']) expect((await w.call('GET', `/v1/vaults/0/${path}`)).status).toBe(401);
 });
@@ -78,7 +78,8 @@ test('invitations are limited, for owners and for the person invited', async () 
 test('the friend\'s page never shows money or the wallet', async () => {
   const p = await w.pair(), r = await w.call('GET', `/v1/friend/${p.token}`);
   expect(r.body).toMatchObject({ status: 'accepted', friendFirstName: 'Tobi', vault: { name: 'Rent', state: 'shut', earlyAt: null } });
-  expect(Object.keys(r.body.vault).toSorted()).toEqual(['earlyAt', 'name', 'openAt', 'state']);
+  expect(Object.keys(r.body.vault).toSorted()).toEqual(['amount', 'earlyAt', 'name', 'openAt', 'progress', 'state']);
+  expect([r.body.vault.amount, r.body.vault.progress]).toEqual([null, null]);
   expect(JSON.stringify(r.body)).not.toContain(p.address);
 });
 test('reading a friend\'s link changes nothing, and wrong links all look the same', async () => {

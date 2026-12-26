@@ -84,9 +84,10 @@ export class Sender {
       return { to, draft: emails.ownerToday(vault.name, link) };
     }
 
-    const friend = (await q.query<{ status: string; removed_at: Date | null; email_sealed: string; first_name_sealed: string; owner_name_sealed: string | null; token_sealed: string }>('select status, removed_at, email_sealed, first_name_sealed, owner_name_sealed, token_sealed from friends where id = $1', [row.friend_id])).rows[0];
+    const friend = (await q.query<{ status: string; removed_at: Date | null; email_sealed: string | null; first_name_sealed: string; owner_name_sealed: string | null; token_sealed: string }>('select status, removed_at, email_sealed, first_name_sealed, owner_name_sealed, token_sealed from friends where id = $1', [row.friend_id])).rows[0];
     if (!friend || friend.removed_at) return { drop: 'friend removed' };
     if (friend.status !== (row.kind === 'invite' ? 'invited' : 'accepted')) return { drop: `friend ${friend.status}` };
+    if (!friend.email_sealed) return { drop: 'no email' };
     const to = s.open(friend.email_sealed), link = `${webUrl}/#friend-${s.open(friend.token_sealed)}`;
     const names = { friend: s.open(friend.first_name_sealed), owner: friend.owner_name_sealed && s.open(friend.owner_name_sealed), vault: vault.name };
     switch (row.kind) {

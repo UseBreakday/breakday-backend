@@ -72,6 +72,9 @@ The running service describes itself at `/openapi.json`. Amounts are text, in US
 | Anyone | `GET /v1/rates` | Exchange rates, for showing amounts only |
 | Owner | `GET /v1/vaults/:id/history` | What happened, newest first |
 | Owner | `GET /v1/vaults/:id/messages` | What the friend wrote |
+| Owner | `POST /v1/vaults/:id/friend/link`, `PUT .../friend/share` | A link to share themselves, and what the friend may see |
+| Owner | `/v1/groups` and below | Groups, where everyone keeps their own vault |
+| Friend | `POST /v1/friend/:token/email` | Asks for alerts, which their own inbox must confirm |
 | Friend | `GET /v1/friend/:token` | What their page shows |
 | Friend | `POST /v1/friend/:token/accept`, `/decline`, `/stop` | Their answer |
 | Friend | `POST /v1/friend/:token/messages` | Writes to the owner |
@@ -88,13 +91,17 @@ Signing in follows [SEP-10](https://github.com/stellar/stellar-protocol/blob/mas
 
 Each email is saved in the same step as the event that caused it, then checked again just before it's sent. An alert that is no longer true is dropped. If the service crashes at the exact moment of sending, it repeats the same key, which the email provider uses to ignore the copy.
 
-The friend never sees the amount, the goal or the wallet address. The vault's name and dates are on the public ledger.
+The friend never sees the wallet address, and sees progress or the amount only if the owner turns that on. The vault's name and dates are on the public ledger.
+
+## Groups
+
+A group is a shared goal, and never holds money. Everyone links one of their own vaults, and only they can open it. The total is always shown, and someone's own amount only if they choose. With two people, the total gives both amounts away, so the app says so. The invite link shows the goal, the date and how many people joined, but not who.
 
 ## What it keeps
 
 | What | How it's kept | For how long |
 |---|---|---|
-| Emails, first names, messages and preferences | Encrypted with AES-256-GCM | Until the owner erases them. A removed or declined friend is deleted after 30 days |
+| Emails, first names, messages, preferences and group names | Encrypted with AES-256-GCM | Until the owner erases them. A removed or declined friend is deleted after 30 days |
 | Sign-in cookies and friends' links | Only a hash of the cookie. Links are encrypted, because later emails need them | 7 days for cookies |
 | Saving plans, and what a deposit was instead of | As they are | Until the owner erases them |
 | Vault details and history | A copy of the public ledger | While the service runs |
