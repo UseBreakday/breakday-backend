@@ -5,6 +5,7 @@ import { Refused, type Mailer } from './mailer.js';
 import type { Kind } from './outbox.js';
 import type { Log } from './reader.js';
 import type { Secrets } from './secrets.js';
+import { before, type Every } from './schedule.js';
 import { isQuiet, type Settings } from './settings.js';
 import type { VaultRow } from './vaults.js';
 
@@ -64,7 +65,7 @@ export class Sender {
       const settings = owner.settings_sealed ? JSON.parse(s.open(owner.settings_sealed)) as Settings : null;
       if (settings) {
         const { notify } = settings;
-        if (!(row.kind === 'owner_message' ? notify.messages : row.kind === 'owner_tomorrow' ? notify.before : notify.day)) return { drop: 'turned off' };
+        if (!(row.kind === 'owner_message' ? notify.messages : row.kind === 'owner_tomorrow' ? notify.before : row.kind === 'owner_plan' ? notify.plans !== false : notify.day)) return { drop: 'turned off' };
         if (isQuiet(settings, this.clock())) return { wait: this.clock() + 15 * 60_000 };
       }
       const to = s.open(owner.email_sealed), link = `${webUrl}/#vault-${vault.id}`;
@@ -73,6 +74,12 @@ export class Sender {
         return m ? { to, draft: emails.ownerMessage(s.open(m.first_name_sealed), vault.name, s.open(m.text_sealed), link) } : { drop: 'erased' };
       }
       if (vault.closed) return { drop: 'already opened' };
+      if (row.kind === 'owner_plan') {
+        const day = String(row.data.day), p = (await q.query<{ amount: string; step: string; every: Every; gap: number; starts: string; paused: boolean }>("select amount, step, every, gap, to_char(starts, 'YYYY-MM-DD') as starts, paused from plans where owner = $1 and vault_id = $2", [row.owner, row.vault_id])).rows[0];
+        const start = Date.parse(`${day}T00:00:00Z`) / 1000, done = await q.query("select 1 from events where owner = $1 and vault_id = $2 and type = 'deposited' and at >= $3", [row.owner, row.vault_id, start - 86_400]);
+        if (!p || p.paused || done.rowCount || now > start + 2 * 86_400 || now >= Number(vault.open_at) || (vault.early_at !== null && now >= Number(vault.early_at))) return { drop: 'not needed' };
+        return { to, draft: emails.ownerPlan(vault.name, BigInt(p.amount) + BigInt(p.step) * BigInt(before(p, day)), `${link}-add`) };
+      }
       if (row.kind === 'owner_tomorrow') return now >= Number(vault.open_at) ? { drop: 'too late' } : { to, draft: emails.ownerTomorrow(vault.name, Number(vault.open_at), link) };
       return { to, draft: emails.ownerToday(vault.name, link) };
     }

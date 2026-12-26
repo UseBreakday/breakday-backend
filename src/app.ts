@@ -11,6 +11,7 @@ import type { Config } from './config.js';
 import { transaction, type Db } from './db.js';
 import { queue } from './outbox.js';
 import { readRates } from './rates.js';
+import type { Every } from './schedule.js';
 import type { Secrets } from './secrets.js';
 import { goodTimezone, Settings } from './settings.js';
 import { SESSION_SECONDS, SignIn } from './signin.js';
@@ -140,7 +141,7 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     const address = await owner(req);
     await transaction(db, async q => {
       await q.query('delete from outbox where owner = $1 and sent_at is null', [address]);
-      for (const table of ['messages', 'friends', 'sessions'] as const) await q.query(`delete from ${table} where ${table === 'sessions' ? 'address' : 'owner'} = $1`, [address]);
+      for (const table of ['messages', 'friends', 'plans', 'skips', 'sessions'] as const) await q.query(`delete from ${table} where ${table === 'sessions' ? 'address' : 'owner'} = $1`, [address]);
       await q.query('delete from owners where address = $1', [address]);
     });
     reply.clearCookie(cookieName, cookieOptions);
@@ -205,6 +206,41 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     await db.query('update friends set removed_at = now() where owner = $1 and vault_id = $2 and removed_at is null', [await owner(req), req.params.id]);
     return reply.code(204).send(null);
   });
+  /* Saving plans. They remind, and that is all they can do. */
+  const Amount = T.String({ maxLength: 18, pattern: '^(0|[1-9][0-9]*)$' });
+  const Plan = T.Object({ amount: Amount, step: Amount, every: T.Union([T.Literal('day'), T.Literal('week'), T.Literal('2weeks'), T.Literal('month'), T.Literal('days')]), gap: T.Integer({ minimum: 1, maximum: 90 }), starts: T.String({ pattern: '^20\\d\\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$' }), paused: T.Boolean() }, { additionalProperties: false });
+  app.get('/v1/plans', { schema: { response: answers(T.Object({ plans: T.Array(T.Object({ vaultId: T.Integer(), ...Plan.properties })) })) } }, async req => {
+    const { rows } = await db.query<{ vault_id: string; amount: string; step: string; every: Every; gap: number; starts: string; paused: boolean }>("select vault_id, amount, step, every, gap, to_char(starts, 'YYYY-MM-DD') as starts, paused from plans where owner = $1 order by vault_id limit 1000", [await owner(req)]);
+    return { plans: rows.map(({ vault_id, ...p }) => ({ vaultId: Number(vault_id), ...p })) };
+  });
+  app.put('/v1/vaults/:id/plan', { ...tight(30), schema: { params: VaultId, body: Plan, response: done } }, async (req, reply) => {
+    const address = await owner(req), { id } = req.params, p = req.body, vault = await chain.vault(address, id);
+    if (!vault) throw noVault();
+    if (vault.closed) throw new Problem(409, 'vault_opened', 'This vault has already been opened.');
+    if (p.amount === '0' || new Date(`${p.starts}T00:00:00Z`).toISOString().slice(0, 10) !== p.starts) throw new Problem(400, 'check_input', 'Check the amount and the date.');
+    await transaction(db, async q => {
+      await saveVault(q, address, vault);
+      await q.query('insert into plans (owner, vault_id, amount, step, every, gap, starts, paused) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (owner, vault_id) do update set amount = excluded.amount, step = excluded.step, every = excluded.every, gap = excluded.gap, starts = excluded.starts, paused = excluded.paused', [address, id, p.amount, p.step, p.every, p.gap, p.starts, p.paused]);
+    });
+    return reply.code(204).send(null);
+  });
+  app.delete('/v1/vaults/:id/plan', { schema: { params: VaultId, response: done } }, async (req, reply) => {
+    await db.query('delete from plans where owner = $1 and vault_id = $2', [await owner(req), req.params.id]);
+    return reply.code(204).send(null);
+  });
+
+  /* "I didn't spend it": a label on a real deposit. The amount always comes from Stellar. */
+  const Category = T.Union([T.Literal('food'), T.Literal('shopping'), T.Literal('transport'), T.Literal('fun'), T.Literal('subscriptions'), T.Literal('other')]);
+  app.post('/v1/skips', { ...tight(30), schema: { body: T.Object({ txHash: T.String({ pattern: '^[0-9a-f]{64}$' }), category: Category }), response: done } }, async (req, reply) => {
+    const address = await owner(req);
+    await db.query('insert into skips (owner, tx_hash, category) values ($1, $2, $3) on conflict do nothing', [address, req.body.txHash, req.body.category]);
+    return reply.code(204).send(null);
+  });
+  app.get('/v1/skips', { schema: { response: answers(T.Object({ items: T.Array(T.Object({ category: Category, vaultId: T.Integer(), amount: T.String(), at: T.Integer(), txHash: T.String() })) })) } }, async req => {
+    const { rows } = await db.query<{ category: 'food'; vault_id: string; amount: string; at: string; tx_hash: string }>("select s.category, e.vault_id, e.amount, e.at, e.tx_hash from skips s join events e on e.owner = s.owner and e.tx_hash = s.tx_hash and e.type = 'deposited' where s.owner = $1 order by e.id desc limit 2000", [await owner(req)]);
+    return { items: rows.map(r => ({ category: r.category, vaultId: Number(r.vault_id), amount: r.amount, at: Number(r.at), txHash: r.tx_hash })) };
+  });
+
   const Item = T.Object({ type: T.String(), amount: T.Union([T.String(), T.Null()]), at: T.Integer(), txHash: T.String() });
   app.get('/v1/vaults/:id/history', { schema: { params: VaultId, querystring: T.Object({ cursor: T.Optional(T.String({ maxLength: 40, pattern: '^[0-9-]+$' })) }), response: answers(T.Object({ items: T.Array(Item), nextCursor: T.Union([T.String(), T.Null()]) })) } }, async req => {
     const address = await owner(req);
