@@ -31,8 +31,7 @@ Make the values `.env` needs:
 ```bash
 openssl rand -base64 32     # EMAIL_ENCRYPTION_KEY
 openssl rand -base64 32     # HASH_KEY, a different one
-# SEP10_SIGNING_SECRET: a new key that never holds money
-node -e "import('@stellar/stellar-sdk').then(s => console.log(s.Keypair.random().secret()))"
+openssl rand -base64 32     # SEP10_SIGNING_SECRET, different again
 ```
 
 Every setting is explained in [`.env.example`](.env.example). The service checks them all at startup, and lists everything that needs fixing.
@@ -41,7 +40,7 @@ Every setting is explained in [`.env.example`](.env.example). The service checks
 
 Build the `Dockerfile`, give it a Postgres database and the settings, and set `NODE_ENV=production`. Production needs `https://` addresses and a real email service. `ROLE=all` runs everything in one process. For more traffic, run several with `ROLE=web` and one with `ROLE=worker`.
 
-Put it on the same domain as the app if you can, such as `api.example.com` beside `example.com`, and keep `COOKIE_SAME_SITE=lax`. On different domains you need `none`, and some browsers block those cookies.
+The app reaches it through its own address, at `/api`, so browsers treat sign-in cookies as the app's own. [breakday-deploy](https://github.com/UseBreakday/breakday-deploy) sets all of this up.
 
 Request limits are counted in each process's memory, so they are looser when you run several.
 

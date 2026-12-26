@@ -17,6 +17,14 @@ test.each([
   ['NETWORK_PASSPHRASE', 'Public Global Stellar Network ; September 2015', /Testnet/], ['ALLOWED_ORIGINS', '*', /ALLOWED_ORIGINS/], ['ALLOWED_ORIGINS', 'https://a.co/path', /ALLOWED_ORIGINS/],
   ['HASH_KEY', 'short', /32 random bytes/], ['CONTRACT_ID', 'CABC', /contract address/], ['PORT', '80a', /whole number/], ['COOKIE_SAME_SITE', 'maybe', /one of/],
 ])('refuses %s=%s', (name, value, message) => expect(why({ [name]: value })).toMatch(message));
+test('the sign-in key can be 32 random bytes, and gives the same address every time', () => {
+  const settings = env({ SEP10_SIGNING_SECRET: randomBytes(32).toString('base64') });
+  expect(readConfig(settings).signer.publicKey()).toBe(readConfig(settings).signer.publicKey());
+  expect(why({ SEP10_SIGNING_SECRET: randomBytes(16).toString('base64') })).toMatch(/SEP10_SIGNING_SECRET/);
+});
+test('without API_URL, it is reached through the app', () => {
+  expect(readConfig(env({ WEB_URL: 'https://app.example', API_URL: '' })).apiDomain).toBe('app.example');
+});
 test('never repeats a secret in a message', () => {
   expect(why({ SEP10_SIGNING_SECRET: 'SNOTAREALSECRET' })).not.toContain('SNOTAREALSECRET');
 });
