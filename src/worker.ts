@@ -3,6 +3,7 @@ import { remind, tidy } from './chores.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import type { Mailer } from './mailer.js';
+import { refreshRates } from './rates.js';
 import { Reader, type Log } from './reader.js';
 import { Sender } from './sender.js';
 import type { Secrets } from './secrets.js';
@@ -29,6 +30,8 @@ export function startWorker(parts: { db: Db; chain: Chain; mailer: Mailer; secre
         const read = await attempt('read events', () => reader.run());
         // With emails off, nothing is lined up either, so old ones can't all go out the day they are turned on.
         const sent = config.mail.provider === 'off' || (await attempt('reminders', () => remind(db)), await attempt('send emails', () => sender.run()));
+        // Rates are only for showing, so a problem with them never slows the rest down.
+        await attempt('exchange rates', () => refreshRates(db));
         if (Date.now() - tidied > 3_600_000) { await attempt('tidy', () => tidy(db)); tidied = Date.now(); }
         return read && sent;
       } finally { await lock.query("select pg_advisory_unlock(hashtext('breakday:worker'))"); }
