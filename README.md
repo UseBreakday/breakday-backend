@@ -55,10 +55,14 @@ The running service describes itself at `/openapi.json`. Amounts are text, in US
 | Owner | `POST /v1/auth/signout` | Signs out |
 | Owner | `GET /v1/me` | Their address and email |
 | Owner | `PUT` or `DELETE /v1/me/email` | Sets or removes their email |
+| Owner | `GET` or `PUT /v1/me/settings` | Name, currency, reminders and other preferences |
 | Owner | `DELETE /v1/me` | Erases everything we hold about them |
 | Link | `POST /v1/email/confirm` | Confirms an email |
 | Owner | `GET /v1/vaults` | Each vault's friend |
 | Owner | `PUT` or `DELETE /v1/vaults/:id/friend` | Invites or removes a friend |
+| Owner | `GET /v1/activity` | Everything that happened to all their vaults |
+| Anyone | `GET /v1/features` | Whether emails are on |
+| Anyone | `GET /v1/rates` | Exchange rates, for showing amounts only |
 | Owner | `GET /v1/vaults/:id/history` | What happened, newest first |
 | Owner | `GET /v1/vaults/:id/messages` | What the friend wrote |
 | Friend | `GET /v1/friend/:token` | What their page shows |
@@ -83,7 +87,7 @@ The friend never sees the amount, the goal or the wallet address. The vault's na
 
 | What | How it's kept | For how long |
 |---|---|---|
-| Emails, first names and messages | Encrypted with AES-256-GCM | Until the owner erases them. A removed or declined friend is deleted after 30 days |
+| Emails, first names, messages and preferences | Encrypted with AES-256-GCM | Until the owner erases them. A removed or declined friend is deleted after 30 days |
 | Sign-in cookies and friends' links | Only a hash of the cookie. Links are encrypted, because later emails need them | 7 days for cookies |
 | Vault details and history | A copy of the public ledger | While the service runs |
 | Sent email records, without their text | As they are | 30 days, except reminders |
@@ -95,6 +99,10 @@ Logs never hold emails, names, messages, cookies or links. Erasing can't touch t
 Public servers keep events only for a limited time. If this service is off for longer than that, it reads each vault's current state from the contract and carries on. `gapBeforeLedger` in `/readyz` then says where the history may be incomplete. It never makes up what it missed.
 
 Testnet is reset now and then. That needs a new contract and an empty database, and the service says so instead of guessing.
+
+## Exchange rates
+
+They come from [ExchangeRate-API](https://www.exchangerate-api.com)'s open access, which needs no key, changes once a day, and asks for a link wherever they are shown. The service checks twice a day and keeps the last good rates if an update fails. They are never used for payments.
 
 ## Tests
 

@@ -5,11 +5,12 @@ import { Refused, type Mailer } from './mailer.js';
 import type { Kind } from './outbox.js';
 import type { Log } from './reader.js';
 import type { Secrets } from './secrets.js';
+import { isQuiet, type Settings } from './settings.js';
 import type { VaultRow } from './vaults.js';
 
 const MAX_TRIES = 10;
 interface Row { id: string; once_key: string; kind: Kind; owner: string; vault_id: string | null; friend_id: string | null; data: Record<string, unknown>; attempts: number }
-type Ready = { to: string; draft: emails.Draft } | { drop: string };
+type Ready = { to: string; draft: emails.Draft } | { drop: string } | { wait: number };
 
 /** Sends what is waiting. Checks again, at the last moment, that each email should still go. */
 export class Sender {
@@ -31,6 +32,7 @@ export class Sender {
       if (!row) return 'empty';
       const drop = (reason: string) => q.query("update outbox set dropped_reason = $2, data = '{}' where id = $1", [row.id, reason]);
       const ready = await this.prepare(q, row);
+      if ('wait' in ready) { await q.query('update outbox set next_at = $2 where id = $1', [row.id, new Date(ready.wait)]); return 'other'; }
       if ('drop' in ready) { await drop(ready.drop); return 'other'; }
       try {
         await this.mailer.send({ to: ready.to, ...ready.draft, once: row.once_key });
@@ -48,7 +50,7 @@ export class Sender {
 
   private async prepare(q: Q, row: Row): Promise<Ready> {
     const { webUrl } = this.config, s = this.secrets, now = Math.floor(this.clock() / 1000);
-    const owner = (await q.query<{ email_sealed: string | null; email_verified_at: Date | null; email_token_hash: string | null }>('select email_sealed, email_verified_at, email_token_hash from owners where address = $1', [row.owner])).rows[0];
+    const owner = (await q.query<{ email_sealed: string | null; email_verified_at: Date | null; email_token_hash: string | null; settings_sealed: string | null }>('select email_sealed, email_verified_at, email_token_hash, settings_sealed from owners where address = $1', [row.owner])).rows[0];
     if (row.kind === 'confirm_email') {
       const token = s.open(String(row.data.token));
       if (!owner?.email_sealed || owner.email_token_hash !== s.hash('email', token)) return { drop: 'replaced' };
@@ -59,6 +61,12 @@ export class Sender {
 
     if (row.kind.startsWith('owner_')) {
       if (!owner?.email_sealed || !owner.email_verified_at) return { drop: 'no confirmed email' };
+      const settings = owner.settings_sealed ? JSON.parse(s.open(owner.settings_sealed)) as Settings : null;
+      if (settings) {
+        const { notify } = settings;
+        if (!(row.kind === 'owner_message' ? notify.messages : row.kind === 'owner_tomorrow' ? notify.before : notify.day)) return { drop: 'turned off' };
+        if (isQuiet(settings, this.clock())) return { wait: this.clock() + 15 * 60_000 };
+      }
       const to = s.open(owner.email_sealed), link = `${webUrl}/#vault-${vault.id}`;
       if (row.kind === 'owner_message') {
         const m = (await q.query<{ text_sealed: string; first_name_sealed: string }>('select m.text_sealed, f.first_name_sealed from messages m join friends f on f.id = m.friend_id where m.id = $1', [row.data.messageId])).rows[0];

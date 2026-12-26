@@ -10,7 +10,9 @@ import type { Chain } from './chain.js';
 import type { Config } from './config.js';
 import { transaction, type Db } from './db.js';
 import { queue } from './outbox.js';
+import { readRates } from './rates.js';
 import type { Secrets } from './secrets.js';
+import { goodTimezone, Settings } from './settings.js';
 import { SESSION_SECONDS, SignIn } from './signin.js';
 import { saveVault, stateOf, type VaultRow } from './vaults.js';
 
@@ -145,6 +147,28 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     return reply.code(204).send(null);
   });
 
+  /* Preferences. The app keeps its own copy, and this one follows people to other devices. */
+  app.get('/v1/me/settings', { schema: { response: answers(T.Object({ settings: T.Union([Settings, T.Null()]) })) } }, async req => {
+    const r = (await db.query<{ settings_sealed: string | null }>('select settings_sealed from owners where address = $1', [await owner(req)])).rows[0];
+    return { settings: r?.settings_sealed ? JSON.parse(secrets.open(r.settings_sealed)) as Settings : null };
+  });
+  app.put('/v1/me/settings', { ...tight(30), schema: { body: Settings, response: done } }, async (req, reply) => {
+    const address = await owner(req);
+    if (!goodTimezone(req.body.timezone)) throw new Problem(400, 'check_input', 'We don\'t know that time zone.');
+    await db.query('insert into owners (address, settings_sealed) values ($1, $2) on conflict (address) do update set settings_sealed = excluded.settings_sealed', [address, secrets.seal(JSON.stringify(req.body))]);
+    return reply.code(204).send(null);
+  });
+
+  /** What is switched on, so the app never offers something that can't happen yet. */
+  app.get('/v1/features', { schema: { response: answers(T.Object({ emails: T.Boolean() })) } }, async () => ({ emails: config.mail.provider !== 'off' }));
+
+  /** For showing amounts in other currencies. Savings are always USDC. */
+  app.get('/v1/rates', { schema: { response: answers(T.Object({ perUsd: T.Record(T.String(), T.Number()), sourceAt: T.Integer() })) } }, async () => {
+    const rates = await readRates(db);
+    if (!rates) throw new Problem(503, 'no_rates', 'Exchange rates aren\'t available right now.');
+    return rates;
+  });
+
   /* The owner's vaults */
   app.get('/v1/vaults', { schema: { response: answers(T.Object({ vaults: T.Array(T.Object({ id: T.Integer(), friend: T.Union([T.Object({ firstName: T.String(), status: Status }), T.Null()]) })) })) } }, async req => {
     const address = await owner(req);
@@ -188,6 +212,13 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
       'select id, type, amount, at, tx_hash from events where owner = $1 and vault_id = $2 and ($3::text is null or id < $3) order by id desc limit $4', [address, req.params.id, req.query.cursor ?? null, PAGE + 1]);
     const items = rows.slice(0, PAGE);
     return { items: items.map(e => ({ type: e.type, amount: e.amount, at: Number(e.at), txHash: e.tx_hash })), nextCursor: rows.length > PAGE ? items.at(-1)!.id : null };
+  });
+  /** Everything, oldest first, for the dashboard and exports. */
+  app.get('/v1/activity', { ...tight(30), schema: { response: answers(T.Object({ items: T.Array(T.Object({ id: T.String(), vaultId: T.Integer(), ...Item.properties })), complete: T.Boolean(), gap: T.Boolean() })) } }, async req => {
+    const address = await owner(req), most = 5000;
+    const { rows } = await db.query<{ id: string; vault_id: string; type: string; amount: string | null; at: string; tx_hash: string }>('select id, vault_id, type, amount, at, tx_hash from events where owner = $1 order by id desc limit $2', [address, most + 1]);
+    const gap = !!(await db.query('select 1 from reader where gap_before_ledger is not null')).rowCount;
+    return { items: rows.slice(0, most).toReversed().map(e => ({ id: e.id, vaultId: Number(e.vault_id), type: e.type, amount: e.amount, at: Number(e.at), txHash: e.tx_hash })), complete: rows.length <= most, gap };
   });
   app.get('/v1/vaults/:id/messages', { schema: { params: VaultId, response: answers(T.Object({ messages: T.Array(T.Object({ text: T.String(), at: T.Integer(), from: T.String() })) })) } }, async req => {
     const { rows } = await db.query<{ text_sealed: string; at: Date; first_name_sealed: string }>(
