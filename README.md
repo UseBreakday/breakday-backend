@@ -74,6 +74,9 @@ The running service describes itself at `/openapi.json`. Amounts are text, in US
 | Owner | `GET /v1/vaults/:id/messages` | What the friend wrote |
 | Owner | `POST /v1/vaults/:id/friend/link`, `PUT .../friend/share` | A link to share themselves, and what the friend may see |
 | Owner | `/v1/groups` and below | Groups, where everyone keeps their own vault |
+| Owner | `/v1/pots`, `/v1/vaults/:id/pot`, `/v1/added` | A link that lets others add to a vault, and what they added |
+| Anyone signed in | `/v1/notes`, `/v1/cards` | A name and message with a payment, and the card with a gift |
+| Anyone with the link | `/v1/pot/:token`, `/v1/card/:token` | What they see before they add money or accept a gift |
 | Friend | `POST /v1/friend/:token/email` | Asks for alerts, which their own inbox must confirm |
 | Friend | `GET /v1/friend/:token` | What their page shows |
 | Friend | `POST /v1/friend/:token/accept`, `/decline`, `/stop` | Their answer |
@@ -96,6 +99,12 @@ The friend never sees the wallet address, and sees progress or the amount only i
 ## Groups
 
 A group is a shared goal, and never holds money. Everyone links one of their own vaults, and only they can open it. The total is always shown, and someone's own amount only if they choose. With two people, the total gives both amounts away, so the app says so. The invite link shows the goal, the date and how many people joined, but not who.
+
+## Two contracts
+
+`CONTRACT_ID` is the first contract, and `VAULTS_CONTRACT_ID` the second, which adds other kinds of lock, money from other people, and gifts. Each counts its vaults up from 0, so here a vault in the second one is known by its id plus 1,000,000,000.
+
+A message left with a payment only shows once Stellar confirms that payment, from the wallet that signed in to write it. This service never moves money, so it can't make a contribution or a gift itself.
 
 ## What it keeps
 
