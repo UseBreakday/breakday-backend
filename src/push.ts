@@ -1,5 +1,5 @@
 import { createECDH } from 'node:crypto';
-import webpush from 'web-push';
+import { sendNotification } from 'web-push';
 import { transaction, type Db, type Q } from './db.js';
 import type { Log } from './reader.js';
 import { before, type Every } from './schedule.js';
@@ -32,7 +32,7 @@ export function pushKeys(secret: Buffer): PushKeys {
 export const deliverWith = (keys: PushKeys, webUrl: string): Deliver => async (to, note) => {
   if (!goodEndpoint(to.endpoint)) return 'gone';
   try {
-    await webpush.sendNotification(to, JSON.stringify(note), { vapidDetails: { subject: webUrl.startsWith('https:') ? webUrl : 'mailto:hello@usedaybreak.org', ...keys }, TTL: 86_400, timeout: 10_000 });
+    await sendNotification(to, JSON.stringify(note), { vapidDetails: { subject: webUrl.startsWith('https:') ? webUrl : 'mailto:hello@usedaybreak.org', ...keys }, TTL: 86_400, timeout: 10_000 });
     return 'ok';
   } catch (error) {
     const status = (error as { statusCode?: number }).statusCode;

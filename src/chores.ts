@@ -27,7 +27,7 @@ const MORNING = 9;
 /** Lines up one reminder for each saving plan that is due today, from nine in the morning where the person is. */
 export async function remindPlans(db: Db, secrets: Secrets, now = Date.now()): Promise<void> {
   const { rows } = await db.query<{ owner: string; vault_id: string; every: Every; gap: number; starts: string; settings_sealed: string | null; mailed: boolean }>(
-    "select o.email_verified_at is not null as mailed, p.owner, p.vault_id, p.every, p.gap, to_char(p.starts, 'YYYY-MM-DD') as starts, o.settings_sealed from plans p join owners o on o.address = p.owner join vaults v on v.owner = p.owner and v.id = p.vault_id where not p.paused and not v.closed and (o.email_verified_at is not null or exists (select 1 from devices d where d.owner = p.owner)) and p.starts <= $1::date + 1", [new Date(now)]);
+    "select o.email_verified_at is not null as mailed, p.owner, p.vault_id, p.every, p.gap, to_char(p.starts, 'YYYY-MM-DD') as starts, o.settings_sealed from plans p left join owners o on o.address = p.owner join vaults v on v.owner = p.owner and v.id = p.vault_id where not p.paused and not v.closed and (o.email_verified_at is not null or exists (select 1 from devices d where d.owner = p.owner)) and p.starts <= $1::date + 1", [new Date(now)]);
   for (const p of rows) {
     const zone = p.settings_sealed ? (JSON.parse(secrets.open(p.settings_sealed)) as Settings).timezone : 'UTC', day = dayIn(zone, now);
     const hour = Number(new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', hourCycle: 'h23' }).format(now));
