@@ -2,6 +2,7 @@ import { decode, ignored, type Chain, type Vault, type VaultEvent } from './chai
 import type { Config } from './config.js';
 import { transaction, type Db, type Q } from './db.js';
 import { queue } from './outbox.js';
+import { nudge } from './push.js';
 import { saveVault } from './vaults.js';
 
 export interface Log { info(o: object, m: string): void; warn(o: object, m: string): void; error(o: object, m: string): void }
@@ -71,6 +72,7 @@ export class Reader {
       [e.id, e.owner, e.vaultId, e.type, e.amount?.toString() ?? null, e.at, e.ledger, e.txHash, e.sender],
     );
     if (!r.rowCount) return false;
+    if (e.type === 'contributed') await nudge(q, { once: `added:${e.id}`, kind: 'added', owner: e.owner, vaultId: e.vaultId });
     const friend = (await q.query<{ id: string }>("select id from friends where owner = $1 and vault_id = $2 and removed_at is null and status = 'accepted'", [e.owner, e.vaultId])).rows[0];
     if (friend) {
       const mail = { owner: e.owner, vaultId: e.vaultId, friendId: friend.id };

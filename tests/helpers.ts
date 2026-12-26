@@ -5,6 +5,7 @@ import { SECOND, type Chain, type Gift, type Page, type RawEvent, type Vault } f
 import { readConfig } from '../src/config.js';
 import { connect, migrate } from '../src/db.js';
 import type { Email } from '../src/mailer.js';
+import { Pusher, type Delivered, type Note, type Subscription } from '../src/push.js';
 import { Reader, type Log } from '../src/reader.js';
 import { Secrets } from '../src/secrets.js';
 import { Sender } from '../src/sender.js';
@@ -15,7 +16,7 @@ export const WEB = 'http://localhost:5173';
 export const env = (more: Record<string, string> = {}) => ({
   NODE_ENV: 'test', DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres', WEB_URL: WEB, API_URL: 'http://localhost:8080',
   RPC_URL: 'http://localhost:1', CONTRACT_ID: CONTRACT, VAULTS_CONTRACT_ID: VAULTS, CONTRACT_START_LEDGER: '100', SEP10_SIGNING_SECRET: Keypair.random().secret(),
-  EMAIL_ENCRYPTION_KEY: `1:${randomBytes(32).toString('base64')}`, HASH_KEY: randomBytes(32).toString('base64'), ...more,
+  EMAIL_ENCRYPTION_KEY: `1:${randomBytes(32).toString('base64')}`, HASH_KEY: randomBytes(32).toString('base64'), PUSH_KEY: randomBytes(32).toString('base64'), ...more,
 });
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -63,7 +64,10 @@ export async function world(settings: Record<string, string> = {}) {
   const write = (o: object, m: string) => { logs.push(JSON.stringify(o) + m); }, log: Log = { info: write, warn: write, error: write };
   let shift = 0;
   const app = await buildApp({ config, db, chain, secrets, logger: { level: 'trace', stream: { write: (s: string) => { logs.push(s); } }, serializers: { req: (r: { method: string; routeOptions?: { url?: string } }) => ({ method: r.method, route: r.routeOptions?.url ?? 'unknown' }) } } as never });
-  const reader = new Reader(db, chain, config, log), sender = new Sender(db, mail, secrets, config, log, () => Date.now() + shift);
+  const reader = new Reader(db, chain, config, log), sender = new Sender(db, mail, secrets, config, log, () => Date.now() + 1000 + shift);
+
+  const taps: (Note & { endpoint: string })[] = [], phone = { answer: (_to: Subscription): Delivered => 'ok' };
+  const pusher = new Pusher(db, async (to, note) => { const r = phone.answer(to); if (r === 'ok') taps.push({ ...note, endpoint: to.endpoint }); return r; }, secrets, log, () => Date.now() + 1000 + shift);
 
   const call = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, o: { body?: object; cookie?: string; origin?: string | null; ip?: string } = {}) => {
     const r = await app.inject({ method, url, ...(o.body ? { payload: o.body } : {}), remoteAddress: o.ip ?? `10.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 255)}.1`, headers: { ...(o.origin === null ? {} : { origin: o.origin ?? WEB }), ...(o.cookie ? { cookie: o.cookie } : {}) } });
@@ -89,6 +93,6 @@ export async function world(settings: Record<string, string> = {}) {
     return { ...owner, id, token };
   };
   const end = async () => { await app.close(); await db.end(); await admin.query(`drop schema ${schema} cascade`); await admin.end(); };
-  return { config, db, chain, secrets, sent, logs, mail, app, reader, sender, call, signIn, work, tokenIn, pair, end, later: (ms: number) => { shift += ms; } };
+  return { taps, phone, pusher, config, db, chain, secrets, sent, logs, mail, app, reader, sender, call, signIn, work, tokenIn, pair, end, later: (ms: number) => { shift += ms; } };
 }
 export type World = Awaited<ReturnType<typeof world>>;

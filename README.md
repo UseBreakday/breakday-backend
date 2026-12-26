@@ -76,6 +76,7 @@ The running service describes itself at `/openapi.json`. Amounts are text, in US
 | Owner | `/v1/groups` and below | Groups, where everyone keeps their own vault |
 | Owner | `/v1/pots`, `/v1/vaults/:id/pot`, `/v1/added` | A link that lets others add to a vault, and what they added |
 | Anyone signed in | `/v1/notes`, `/v1/cards` | A name and message with a payment, and the card with a gift |
+| Anyone signed in | `PUT /v1/devices`, `POST /v1/devices/forget` | Notifications on or off for one phone or browser |
 | Anyone with the link | `/v1/pot/:token`, `/v1/card/:token` | What they see before they add money or accept a gift |
 | Friend | `POST /v1/friend/:token/email` | Asks for alerts, which their own inbox must confirm |
 | Friend | `GET /v1/friend/:token` | What their page shows |
@@ -100,6 +101,15 @@ The friend never sees the wallet address, and sees progress or the amount only i
 
 A group is a shared goal, and never holds money. Everyone links one of their own vaults, and only they can open it. The total is always shown, and someone's own amount only if they choose. With two people, the total gives both amounts away, so the app says so. The invite link shows the goal, the date and how many people joined, but not who.
 
+## Notifications
+
+People can ask for notifications on a phone or browser: a day before a vault opens, on the day, when a plan is due, when a friend writes, and when someone adds money. They follow the same choices and quiet hours as emails.
+
+- Each one is encrypted for that device. The browser's push service carries it, and can't read it.
+- They never show an amount or a friend's words, because a phone shows them while it is locked.
+- `PUSH_KEY` is 32 random bytes. Without it, notifications are off. Changing it turns them off for everyone, until they turn them on again.
+- Only the push services of real browsers are ever contacted, whatever address someone sends.
+
 ## Two contracts
 
 `CONTRACT_ID` is the first contract, and `VAULTS_CONTRACT_ID` the second, which adds other kinds of lock, money from other people, and gifts. Each counts its vaults up from 0, so here a vault in the second one is known by its id plus 1,000,000,000.
@@ -110,6 +120,7 @@ A message left with a payment only shows once Stellar confirms that payment, fro
 
 | What | How it's kept | For how long |
 |---|---|---|
+| Addresses for notifications | Encrypted with AES-256-GCM | Until the person turns them off, erases them, or their device says it is gone |
 | Emails, first names, messages, preferences and group names | Encrypted with AES-256-GCM | Until the owner erases them. A removed or declined friend is deleted after 30 days |
 | Sign-in cookies and friends' links | Only a hash of the cookie. Links are encrypted, because later emails need them | 7 days for cookies |
 | Saving plans, and what a deposit was instead of | As they are | Until the owner erases them |

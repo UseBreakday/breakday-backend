@@ -1,4 +1,5 @@
 import { Keypair, StrKey } from '@stellar/stellar-sdk';
+import { pushKeys, type PushKeys } from './push.js';
 
 const TESTNET = 'Test SDF Network ; September 2015';
 
@@ -24,6 +25,8 @@ export interface Config {
   hashKey: Buffer;
   sameSite: 'lax' | 'strict' | 'none';
   trustedProxies: number;
+  /** Signs notifications for phones and browsers. Without a key there are none. */
+  push: PushKeys | null;
   mail: { provider: 'log' } | { provider: 'off' } | { provider: 'resend'; apiKey: string; from: string };
 }
 
@@ -100,6 +103,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const provider = one('MAIL_PROVIDER', ['log', 'resend', 'off'], 'log');
   if (production && provider === 'log') wrong.push('MAIL_PROVIDER can\'t be "log" in production, because it writes emails to the log');
 
+  let push: PushKeys | null = null;
+  const pushSecret = env.PUSH_KEY?.trim();
+  if (pushSecret) try { push = pushKeys(bytes('PUSH_KEY', pushSecret)); } catch { wrong.push('PUSH_KEY must be 32 random bytes in base64'); }
+
   const config: Config = {
     production,
     role: one('ROLE', ['all', 'web', 'worker'], 'all'),
@@ -120,6 +127,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     hashKey: bytes('HASH_KEY', text('HASH_KEY')),
     sameSite,
     trustedProxies: number('TRUSTED_PROXIES', '0', 10),
+    push,
     mail: provider === 'resend' ? { provider, apiKey: text('MAIL_API_KEY'), from: text('MAIL_FROM') } : { provider },
   };
   if (wrong.length) throw new Error(`These settings need fixing:\n- ${[...new Set(wrong)].join('\n- ')}`);

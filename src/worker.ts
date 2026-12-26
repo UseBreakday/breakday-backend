@@ -3,6 +3,7 @@ import { remind, remindPlans, tidy } from './chores.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import type { Mailer } from './mailer.js';
+import { deliverWith, Pusher } from './push.js';
 import { refreshRates } from './rates.js';
 import { Reader, type Log } from './reader.js';
 import { Sender } from './sender.js';
@@ -12,6 +13,7 @@ import type { Secrets } from './secrets.js';
 export function startWorker(parts: { db: Db; chain: Chain; mailer: Mailer; secrets: Secrets; config: Config; log: Log }): () => Promise<void> {
   const { db, chain, mailer, secrets, config, log } = parts;
   const reader = new Reader(db, chain, config, log), sender = new Sender(db, mailer, secrets, config, log);
+  const pusher = config.push && new Pusher(db, deliverWith(config.push, config.webUrl), secrets, log);
   const stop = new AbortController();
   let tidied = 0, planned = 0;
   const rest = (ms: number) => new Promise<void>(done => {
@@ -28,9 +30,12 @@ export function startWorker(parts: { db: Db; chain: Chain; mailer: Mailer; secre
       if (!rows[0]?.mine) return true;
       try {
         const read = await attempt('read events', () => reader.run());
-        if (config.mail.provider !== 'off' && Date.now() - planned > 300_000 && await attempt('plan reminders', () => remindPlans(db, secrets))) planned = Date.now();
-        // With emails off, nothing is lined up either, so old ones can't all go out the day they are turned on.
-        const sent = config.mail.provider === 'off' || (await attempt('reminders', () => remind(db)), await attempt('send emails', () => sender.run()));
+        const mails = config.mail.provider !== 'off';
+        if ((mails || pusher) && Date.now() - planned > 300_000 && await attempt('plan reminders', () => remindPlans(db, secrets))) planned = Date.now();
+        // With both off, nothing is lined up either, so old ones can't all go out the day they are turned on.
+        if (mails || pusher) await attempt('reminders', () => remind(db));
+        const sent = !mails || await attempt('send emails', () => sender.run());
+        if (pusher) await attempt('send notifications', () => pusher.run());
         // Rates are only for showing, so a problem with them never slows the rest down.
         await attempt('exchange rates', () => refreshRates(db));
         if (Date.now() - tidied > 3_600_000) { await attempt('tidy', () => tidy(db)); tidied = Date.now(); }

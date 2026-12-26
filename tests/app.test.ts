@@ -159,7 +159,7 @@ test('describes itself', async () => {
 test('with emails off, nobody is promised one', async () => {
   const off = await world({ MAIL_PROVIDER: 'off' });
   try {
-    expect([(await w.call('GET', '/v1/features')).body, (await off.call('GET', '/v1/features')).body]).toEqual([{ emails: true }, { emails: false }]);
+    expect([(await w.call('GET', '/v1/features')).body, (await off.call('GET', '/v1/features')).body]).toMatchObject([{ emails: true }, { emails: false }]);
     const me = await off.signIn();
     off.chain.put(me.address, 0);
     for (const [path, body] of [['/v1/vaults/0/friend', { firstName: 'Tobi', email: 'tobi@example.com' }], ['/v1/me/email', { email: 'ada@example.com' }]] as const) {
