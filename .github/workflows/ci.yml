@@ -34,6 +34,7 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: ./.github/actions/safe-chain
       - run: npm ci
       - run: npm audit --omit=dev
       - run: npm run lint
