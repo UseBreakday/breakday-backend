@@ -64,7 +64,7 @@ export async function world(settings: Record<string, string> = {}) {
   const write = (o: object, m: string) => { logs.push(JSON.stringify(o) + m); }, log: Log = { info: write, warn: write, error: write };
   let shift = 0;
   const app = await buildApp({ config, db, chain, secrets, logger: { level: 'trace', stream: { write: (s: string) => { logs.push(s); } }, serializers: { req: (r: { method: string; routeOptions?: { url?: string } }) => ({ method: r.method, route: r.routeOptions?.url ?? 'unknown' }) } } as never });
-  const reader = new Reader(db, chain, config, log), sender = new Sender(db, mail, secrets, config, log, () => Date.now() + shift);
+  const reader = new Reader(db, chain, config, log), sender = new Sender(db, mail, secrets, config, log, () => Date.now() + 1000 + shift);
 
   const taps: (Note & { endpoint: string })[] = [], phone = { answer: (_to: Subscription): Delivered => 'ok' };
   const pusher = new Pusher(db, async (to, note) => { const r = phone.answer(to); if (r === 'ok') taps.push({ ...note, endpoint: to.endpoint }); return r; }, secrets, log, () => Date.now() + 1000 + shift);
