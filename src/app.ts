@@ -13,6 +13,7 @@ import { deviceRoutes } from './devices.js';
 import { giftRoutes } from './gifts.js';
 import { groupRoutes, leave } from './groups.js';
 import { queue } from './outbox.js';
+import { nudge } from './push.js';
 import { readRates } from './rates.js';
 import type { Every } from './schedule.js';
 import type { Secrets } from './secrets.js';
@@ -350,6 +351,7 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
       if ((recent.rowCount ?? 0) >= MESSAGES_A_DAY) throw new Problem(429, 'message_limit', 'You\'ve sent a lot of messages today. Try again tomorrow, or give them a call.');
       const m = await q.query<{ id: string }>('insert into messages (friend_id, owner, vault_id, text_sealed) values ($1,$2,$3,$4) returning id', [f.id, f.owner, f.vault_id, secrets.seal(req.body.text.trim())]);
       await queue(q, { once: `message:${m.rows[0]!.id}`, kind: 'owner_message', owner: f.owner, vaultId: Number(f.vault_id), friendId: f.id, data: { messageId: m.rows[0]!.id } });
+      await nudge(q, { once: `message:${m.rows[0]!.id}`, kind: 'message', owner: f.owner, vaultId: Number(f.vault_id), data: { messageId: m.rows[0]!.id } });
     });
     return reply.code(204).send(null);
   });
