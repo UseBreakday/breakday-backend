@@ -70,8 +70,11 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   let signer = Keypair.random();
   const secret = text('SEP10_SIGNING_SECRET');
   if (secret) {
+    const raw = Buffer.from(secret, 'base64');
     if (StrKey.isValidEd25519SecretSeed(secret)) signer = Keypair.fromSecret(secret);
-    else wrong.push("SEP10_SIGNING_SECRET isn't a valid Stellar secret key");
+    // 32 random bytes are a key too, and hosts can make those by themselves so nobody has to copy one around.
+    else if (raw.length === 32 && raw.toString('base64') === secret) signer = Keypair.fromRawEd25519Seed(raw);
+    else wrong.push("SEP10_SIGNING_SECRET must be a Stellar secret key, or 32 random bytes in base64");
   }
 
   // "2:newkey,1:oldkey". The first one locks new data, and the rest can still unlock old data.
@@ -81,7 +84,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     encryptionKeys.set(version, bytes('EMAIL_ENCRYPTION_KEY', key));
   }
 
-  const webUrl = url('WEB_URL'), apiUrl = url('API_URL');
+  const webUrl = url('WEB_URL'), apiUrl = env.API_URL?.trim() ? url('API_URL') : webUrl;
   const allowedOrigins = text('ALLOWED_ORIGINS', webUrl).split(',').map(o => o.trim()).filter(Boolean);
   for (const origin of allowedOrigins) {
     let clean = '';
