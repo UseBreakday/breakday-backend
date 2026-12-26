@@ -1,7 +1,12 @@
 # Breakday backend
 
 [![CI](https://github.com/UseBreakday/breakday-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/UseBreakday/breakday-backend/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Node.js 22+](https://img.shields.io/badge/Node.js-22%2B-43853D)
+![TypeScript 7](https://img.shields.io/badge/TypeScript-7-3178C6)
+![Fastify 5](https://img.shields.io/badge/Fastify-5-202020)
+![PostgreSQL 17](https://img.shields.io/badge/PostgreSQL-17-4169A1)
+![network Testnet](https://img.shields.io/badge/network-Testnet-007ACC)
+[![license MIT](https://img.shields.io/badge/license-MIT-70A500)](LICENSE)
 
 Messages, reminders and history for Breakday vaults.
 
