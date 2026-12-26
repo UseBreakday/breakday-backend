@@ -72,6 +72,8 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     if (!address) throw new Problem(401, 'sign_in', 'Please sign in with your wallet.');
     return address;
   };
+  /** Nobody is told that an email is on its way when it isn't. */
+  const needsMail = () => { if (config.mail.provider === 'off') throw new Problem(503, 'emails_off', 'Emails aren\'t turned on yet, so this has to wait.'); };
   const tight = (max: number, timeWindow = '1 minute') => ({ config: { rateLimit: { max, timeWindow } } });
 
   app.get('/openapi.json', { schema: { hide: true } }, async () => app.swagger());
@@ -112,6 +114,7 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     return { address, email: r?.email_sealed ? secrets.open(r.email_sealed) : null, emailVerified: !!r?.email_verified_at };
   });
   app.put('/v1/me/email', { ...tight(5, '10 minutes'), schema: { body: T.Object({ email: Email }), response: done } }, async (req, reply) => {
+    needsMail();
     const address = await owner(req), token = secrets.token(), hash = secrets.hash('email', token);
     await transaction(db, async q => {
       await q.query(
@@ -151,6 +154,7 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   });
   const Name = (max: number) => T.String({ minLength: 1, maxLength: max, pattern: '\\S' });
   app.put('/v1/vaults/:id/friend', { ...tight(10), schema: { params: VaultId, body: T.Object({ firstName: Name(40), email: Email, ownerName: T.Optional(Name(40)) }), response: done } }, async (req, reply) => {
+    needsMail();
     const address = await owner(req), { id } = req.params, vault = await chain.vault(address, id);
     if (!vault) throw noVault();
     if (vault.closed) throw new Problem(409, 'vault_opened', 'This vault has already been opened.');

@@ -155,3 +155,15 @@ test('describes itself', async () => {
   const doc = (await w.call('GET', '/openapi.json')).body;
   expect(Object.keys(doc.paths)).toContain('/v1/friend/{token}/messages');
 });
+test('with emails off, nobody is promised one', async () => {
+  const off = await world({ MAIL_PROVIDER: 'off' });
+  try {
+    const me = await off.signIn();
+    off.chain.put(me.address, 0);
+    for (const [path, body] of [['/v1/vaults/0/friend', { firstName: 'Tobi', email: 'tobi@example.com' }], ['/v1/me/email', { email: 'ada@example.com' }]] as const) {
+      const r = await off.call('PUT', path, { cookie: me.cookie, body });
+      expect([r.status, r.body.error.code]).toEqual([503, 'emails_off']);
+    }
+    expect((await off.db.query('select 1 from outbox')).rowCount).toBe(0);
+  } finally { await off.end(); }
+});

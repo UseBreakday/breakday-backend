@@ -33,6 +33,9 @@ test('production needs https and a real email service', () => {
   expect(said).toMatch(/WEB_URL must start with https/);
   expect(said).toMatch(/MAIL_PROVIDER/);
 });
+test('production can start with emails off', () => {
+  expect(why({ NODE_ENV: 'production', WEB_URL: 'https://app.example', API_URL: '', RPC_URL: 'https://rpc.example', MAIL_PROVIDER: 'off' })).toBe('');
+});
 test('old encryption keys still open old data', () => {
   const a = randomBytes(32).toString('base64'), b = randomBytes(32).toString('base64');
   const before = new Secrets(readConfig(env({ EMAIL_ENCRYPTION_KEY: `1:${a}` }))).seal('ada@example.com'), after = new Secrets(readConfig(env({ EMAIL_ENCRYPTION_KEY: `2:${b},1:${a}` })));

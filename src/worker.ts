@@ -27,8 +27,8 @@ export function startWorker(parts: { db: Db; chain: Chain; mailer: Mailer; secre
       if (!rows[0]?.mine) return true;
       try {
         const read = await attempt('read events', () => reader.run());
-        await attempt('reminders', () => remind(db));
-        const sent = await attempt('send emails', () => sender.run());
+        // With emails off, nothing is lined up either, so old ones can't all go out the day they are turned on.
+        const sent = config.mail.provider === 'off' || (await attempt('reminders', () => remind(db)), await attempt('send emails', () => sender.run()));
         if (Date.now() - tidied > 3_600_000) { await attempt('tidy', () => tidy(db)); tidied = Date.now(); }
         return read && sent;
       } finally { await lock.query("select pg_advisory_unlock(hashtext('breakday:worker'))"); }

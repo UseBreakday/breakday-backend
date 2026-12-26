@@ -22,7 +22,7 @@ export interface Config {
   hashKey: Buffer;
   sameSite: 'lax' | 'strict' | 'none';
   trustedProxies: number;
-  mail: { provider: 'log' } | { provider: 'resend'; apiKey: string; from: string };
+  mail: { provider: 'log' } | { provider: 'off' } | { provider: 'resend'; apiKey: string; from: string };
 }
 
 /** Reads every setting once. Lists all the problems together, and never repeats a value. */
@@ -92,7 +92,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     if (clean !== origin) wrong.push('ALLOWED_ORIGINS must be full origins such as https://example.com, with no path and no *');
   }
   const sameSite = one('COOKIE_SAME_SITE', ['lax', 'strict', 'none'], 'lax');
-  const provider = one('MAIL_PROVIDER', ['log', 'resend'], 'log');
+  const provider = one('MAIL_PROVIDER', ['log', 'resend', 'off'], 'log');
   if (production && provider === 'log') wrong.push('MAIL_PROVIDER can\'t be "log" in production, because it writes emails to the log');
 
   const config: Config = {
@@ -114,7 +114,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     hashKey: bytes('HASH_KEY', text('HASH_KEY')),
     sameSite,
     trustedProxies: number('TRUSTED_PROXIES', '0', 10),
-    mail: provider === 'resend' ? { provider, apiKey: text('MAIL_API_KEY'), from: text('MAIL_FROM') } : { provider: 'log' },
+    mail: provider === 'resend' ? { provider, apiKey: text('MAIL_API_KEY'), from: text('MAIL_FROM') } : { provider },
   };
   if (wrong.length) throw new Error(`These settings need fixing:\n- ${[...new Set(wrong)].join('\n- ')}`);
   return config;
