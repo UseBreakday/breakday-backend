@@ -1,0 +1,45 @@
+import type { Chain } from './chain.js';
+import { remind, tidy } from './chores.js';
+import type { Config } from './config.js';
+import type { Db } from './db.js';
+import type { Mailer } from './mailer.js';
+import { Reader, type Log } from './reader.js';
+import { Sender } from './sender.js';
+import type { Secrets } from './secrets.js';
+
+/** Reads, reminds and sends, over and over. Only one worker does it at a time. */
+export function startWorker(parts: { db: Db; chain: Chain; mailer: Mailer; secrets: Secrets; config: Config; log: Log }): () => Promise<void> {
+  const { db, chain, mailer, secrets, config, log } = parts;
+  const reader = new Reader(db, chain, config, log), sender = new Sender(db, mailer, secrets, config, log);
+  const stop = new AbortController();
+  let tidied = 0;
+  const rest = (ms: number) => new Promise<void>(done => {
+    const t = setTimeout(done, ms);
+    stop.signal.addEventListener('abort', () => { clearTimeout(t); done(); }, { once: true });
+  });
+  const attempt = async (name: string, work: () => Promise<unknown>) => {
+    try { await work(); return true; } catch (error) { log.error({ job: name, reason: error instanceof Error ? error.message : 'unknown' }, 'A job failed and will be tried again'); return false; }
+  };
+  const round = async (): Promise<boolean> => {
+    const lock = await db.connect();
+    try {
+      const { rows } = await lock.query<{ mine: boolean }>("select pg_try_advisory_lock(hashtext('breakday:worker')) as mine");
+      if (!rows[0]?.mine) return true;
+      try {
+        const read = await attempt('read events', () => reader.run());
+        await attempt('reminders', () => remind(db));
+        const sent = await attempt('send emails', () => sender.run());
+        if (Date.now() - tidied > 3_600_000) { await attempt('tidy', () => tidy(db)); tidied = Date.now(); }
+        return read && sent;
+      } finally { await lock.query("select pg_advisory_unlock(hashtext('breakday:worker'))"); }
+    } finally { lock.release(); }
+  };
+  const loop = (async () => {
+    let failures = 0;
+    while (!stop.signal.aborted) {
+      failures = (await round().catch(() => false)) ? 0 : failures + 1;
+      await rest(Math.min(5000 * 2 ** failures, 60_000));
+    }
+  })();
+  return async () => { stop.abort(); await loop; };
+}

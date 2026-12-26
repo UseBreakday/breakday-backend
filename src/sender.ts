@@ -1,0 +1,93 @@
+import type { Config } from './config.js';
+import { transaction, type Db, type Q } from './db.js';
+import * as emails from './emails.js';
+import { Refused, type Mailer } from './mailer.js';
+import type { Kind } from './outbox.js';
+import type { Log } from './reader.js';
+import type { Secrets } from './secrets.js';
+import type { VaultRow } from './vaults.js';
+
+const MAX_TRIES = 10;
+interface Row { id: string; once_key: string; kind: Kind; owner: string; vault_id: string | null; friend_id: string | null; data: Record<string, unknown>; attempts: number }
+type Ready = { to: string; draft: emails.Draft } | { drop: string };
+
+/** Sends what is waiting. Checks again, at the last moment, that each email should still go. */
+export class Sender {
+  constructor(private readonly db: Db, private readonly mailer: Mailer, private readonly secrets: Secrets, private readonly config: Pick<Config, 'webUrl'>, private readonly log: Log, private readonly clock = () => Date.now()) {}
+
+  async run(limit = 100): Promise<number> {
+    let sent = 0;
+    for (let i = 0; i < limit; i++) {
+      const result = await this.one();
+      if (result === 'empty') break;
+      if (result === 'sent') sent++;
+    }
+    return sent;
+  }
+
+  private one(): Promise<'empty' | 'sent' | 'other'> {
+    return transaction(this.db, async q => {
+      const row = (await q.query<Row>('select id, once_key, kind, owner, vault_id, friend_id, data, attempts from outbox where sent_at is null and dropped_reason is null and next_at <= $1 order by id for update skip locked limit 1', [new Date(this.clock())])).rows[0];
+      if (!row) return 'empty';
+      const drop = (reason: string) => q.query("update outbox set dropped_reason = $2, data = '{}' where id = $1", [row.id, reason]);
+      const ready = await this.prepare(q, row);
+      if ('drop' in ready) { await drop(ready.drop); return 'other'; }
+      try {
+        await this.mailer.send({ to: ready.to, ...ready.draft, once: row.once_key });
+      } catch (error) {
+        const tries = row.attempts + 1, over = error instanceof Refused || tries >= MAX_TRIES;
+        this.log.warn({ outboxId: row.id, kind: row.kind, tries, givingUp: over }, 'An email could not be sent');
+        if (over) await drop('failed');
+        else await q.query('update outbox set attempts = $2, next_at = $3 where id = $1', [row.id, tries, new Date(this.clock() + Math.min(2 ** tries * 15_000, 3_600_000))]);
+        return 'other';
+      }
+      await q.query("update outbox set sent_at = $2, attempts = attempts + 1, data = data - 'token' where id = $1", [row.id, new Date(this.clock())]);
+      return 'sent';
+    });
+  }
+
+  private async prepare(q: Q, row: Row): Promise<Ready> {
+    const { webUrl } = this.config, s = this.secrets, now = Math.floor(this.clock() / 1000);
+    const owner = (await q.query<{ email_sealed: string | null; email_verified_at: Date | null; email_token_hash: string | null }>('select email_sealed, email_verified_at, email_token_hash from owners where address = $1', [row.owner])).rows[0];
+    if (row.kind === 'confirm_email') {
+      const token = s.open(String(row.data.token));
+      if (!owner?.email_sealed || owner.email_token_hash !== s.hash('email', token)) return { drop: 'replaced' };
+      return { to: s.open(owner.email_sealed), draft: emails.confirmEmail(`${webUrl}/#confirm-${token}`) };
+    }
+    const vault = (await q.query<VaultRow>('select owner, id, name, open_at, early_at, closed from vaults where owner = $1 and id = $2', [row.owner, row.vault_id])).rows[0];
+    if (!vault) return { drop: 'no vault' };
+
+    if (row.kind.startsWith('owner_')) {
+      if (!owner?.email_sealed || !owner.email_verified_at) return { drop: 'no confirmed email' };
+      const to = s.open(owner.email_sealed), link = `${webUrl}/#vault-${vault.id}`;
+      if (row.kind === 'owner_message') {
+        const m = (await q.query<{ text_sealed: string; first_name_sealed: string }>('select m.text_sealed, f.first_name_sealed from messages m join friends f on f.id = m.friend_id where m.id = $1', [row.data.messageId])).rows[0];
+        return m ? { to, draft: emails.ownerMessage(s.open(m.first_name_sealed), vault.name, s.open(m.text_sealed), link) } : { drop: 'erased' };
+      }
+      if (vault.closed) return { drop: 'already opened' };
+      if (row.kind === 'owner_tomorrow') return now >= Number(vault.open_at) ? { drop: 'too late' } : { to, draft: emails.ownerTomorrow(vault.name, Number(vault.open_at), link) };
+      return { to, draft: emails.ownerToday(vault.name, link) };
+    }
+
+    const friend = (await q.query<{ status: string; removed_at: Date | null; email_sealed: string; first_name_sealed: string; owner_name_sealed: string | null; token_sealed: string }>('select status, removed_at, email_sealed, first_name_sealed, owner_name_sealed, token_sealed from friends where id = $1', [row.friend_id])).rows[0];
+    if (!friend || friend.removed_at) return { drop: 'friend removed' };
+    if (friend.status !== (row.kind === 'invite' ? 'invited' : 'accepted')) return { drop: `friend ${friend.status}` };
+    const to = s.open(friend.email_sealed), link = `${webUrl}/#friend-${s.open(friend.token_sealed)}`;
+    const names = { friend: s.open(friend.first_name_sealed), owner: friend.owner_name_sealed && s.open(friend.owner_name_sealed), vault: vault.name };
+    switch (row.kind) {
+      case 'invite': return vault.closed ? { drop: 'already opened' } : { to, draft: emails.invite(names, link) };
+      case 'friend_early': {
+        const at = Number(row.data.earlyAt);
+        if (vault.closed || Number(vault.early_at) !== at || now >= at) return { drop: 'out of date' };
+        return { to, draft: emails.friendEarly(names, at, link) };
+      }
+      case 'friend_cancelled': {
+        // Only worth saying to someone who heard about it, and only if it is still true.
+        const heard = await q.query("select 1 from outbox where friend_id = $1 and kind = 'friend_early' and sent_at is not null and id < $2", [row.friend_id, row.id]);
+        return !heard.rowCount || vault.closed || vault.early_at !== null ? { drop: 'out of date' } : { to, draft: emails.friendCancelled(names, link) };
+      }
+      case 'friend_opened': return { to, draft: emails.friendOpened(names, link) };
+      default: return { drop: 'unknown' };
+    }
+  }
+}
