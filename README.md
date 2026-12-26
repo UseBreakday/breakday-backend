@@ -65,6 +65,8 @@ The running service describes itself at `/openapi.json`. Amounts are text, in US
 | Link | `POST /v1/email/confirm` | Confirms an email |
 | Owner | `GET /v1/vaults` | Each vault's friend |
 | Owner | `PUT` or `DELETE /v1/vaults/:id/friend` | Invites or removes a friend |
+| Owner | `GET /v1/plans`, `PUT` or `DELETE /v1/vaults/:id/plan` | Saving plans, which only remind |
+| Owner | `GET` or `POST /v1/skips` | Deposits marked "I didn't spend it" |
 | Owner | `GET /v1/activity` | Everything that happened to all their vaults |
 | Anyone | `GET /v1/features` | Whether emails are on |
 | Anyone | `GET /v1/rates` | Exchange rates, for showing amounts only |
@@ -94,6 +96,7 @@ The friend never sees the amount, the goal or the wallet address. The vault's na
 |---|---|---|
 | Emails, first names, messages and preferences | Encrypted with AES-256-GCM | Until the owner erases them. A removed or declined friend is deleted after 30 days |
 | Sign-in cookies and friends' links | Only a hash of the cookie. Links are encrypted, because later emails need them | 7 days for cookies |
+| Saving plans, and what a deposit was instead of | As they are | Until the owner erases them |
 | Vault details and history | A copy of the public ledger | While the service runs |
 | Sent email records, without their text | As they are | 30 days, except reminders |
 

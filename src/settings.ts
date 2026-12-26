@@ -15,7 +15,9 @@ export const Settings = T.Object({
   archived: T.Array(T.Integer({ minimum: 0, maximum: 4_294_967_295 }), { maxItems: 500 }),
   noticesSeenAt: T.Integer({ minimum: 0, maximum: 9_999_999_999 }),
   toured: T.Boolean(),
-  notify: T.Object({ before: T.Boolean(), day: T.Boolean(), messages: T.Boolean(), quiet: T.Union([T.Object({ from: Hour, to: Hour }, { additionalProperties: false }), T.Null()]) }, { additionalProperties: false }),
+  /** Badges already celebrated, so each one is only celebrated once. */
+  badges: T.Optional(T.Array(T.String({ maxLength: 24, pattern: '^[a-z0-9-]+$' }), { maxItems: 60 })),
+  notify: T.Object({ before: T.Boolean(), day: T.Boolean(), messages: T.Boolean(), plans: T.Optional(T.Boolean()), quiet: T.Union([T.Object({ from: Hour, to: Hour }, { additionalProperties: false }), T.Null()]) }, { additionalProperties: false }),
 }, { additionalProperties: false });
 export type Settings = Static<typeof Settings>;
 

@@ -1,5 +1,5 @@
 import type { Chain } from './chain.js';
-import { remind, tidy } from './chores.js';
+import { remind, remindPlans, tidy } from './chores.js';
 import type { Config } from './config.js';
 import type { Db } from './db.js';
 import type { Mailer } from './mailer.js';
@@ -13,7 +13,7 @@ export function startWorker(parts: { db: Db; chain: Chain; mailer: Mailer; secre
   const { db, chain, mailer, secrets, config, log } = parts;
   const reader = new Reader(db, chain, config, log), sender = new Sender(db, mailer, secrets, config, log);
   const stop = new AbortController();
-  let tidied = 0;
+  let tidied = 0, planned = 0;
   const rest = (ms: number) => new Promise<void>(done => {
     const t = setTimeout(done, ms);
     stop.signal.addEventListener('abort', () => { clearTimeout(t); done(); }, { once: true });
@@ -28,6 +28,7 @@ export function startWorker(parts: { db: Db; chain: Chain; mailer: Mailer; secre
       if (!rows[0]?.mine) return true;
       try {
         const read = await attempt('read events', () => reader.run());
+        if (config.mail.provider !== 'off' && Date.now() - planned > 300_000 && await attempt('plan reminders', () => remindPlans(db, secrets))) planned = Date.now();
         // With emails off, nothing is lined up either, so old ones can't all go out the day they are turned on.
         const sent = config.mail.provider === 'off' || (await attempt('reminders', () => remind(db)), await attempt('send emails', () => sender.run()));
         // Rates are only for showing, so a problem with them never slows the rest down.
