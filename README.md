@@ -1,1 +1,121 @@
-# backend
+# Breakday backend
+
+[![CI](https://github.com/UseBreakday/breakday-backend/actions/workflows/ci.yml/badge.svg)](https://github.com/UseBreakday/breakday-backend/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+Messages, reminders and history for Breakday vaults.
+
+When someone asks to open their savings early, this service tells the one friend they chose. It also reminds people when a vault is about to open, and keeps a history of each one.
+
+> **Testnet only.** It works with test money, and nobody outside the project has checked its security.
+
+## What it can't do
+
+It can't move, hold or lock anyone's money. It has no key that controls funds, and it only ever reads the [contract](https://github.com/UseBreakday/breakday-contract). If this service is down, people can still save and open their vaults, because the app talks to the contract directly.
+
+## Run it
+
+You need Node.js 22 or newer, and Docker for the database.
+
+```bash
+npm ci
+cp .env.example .env        # then fill in the empty values, below
+docker compose up -d db
+npm run dev
+```
+
+It sets up the database by itself. Without an email service, it prints emails to the screen.
+
+Make the values `.env` needs:
+
+```bash
+openssl rand -base64 32     # EMAIL_ENCRYPTION_KEY
+openssl rand -base64 32     # HASH_KEY, a different one
+# SEP10_SIGNING_SECRET: a new key that never holds money
+node -e "import('@stellar/stellar-sdk').then(s => console.log(s.Keypair.random().secret()))"
+```
+
+Every setting is explained in [`.env.example`](.env.example). The service checks them all at startup, and lists everything that needs fixing.
+
+### Online
+
+Build the `Dockerfile`, give it a Postgres database and the settings, and set `NODE_ENV=production`. Production needs `https://` addresses and a real email service. `ROLE=all` runs everything in one process. For more traffic, run several with `ROLE=web` and one with `ROLE=worker`.
+
+Put it on the same domain as the app if you can, such as `api.example.com` beside `example.com`, and keep `COOKIE_SAME_SITE=lax`. On different domains you need `none`, and some browsers block those cookies.
+
+Request limits are counted in each process's memory, so they are looser when you run several.
+
+## API
+
+The running service describes itself at `/openapi.json`. Amounts are text, in USDC's smallest unit (1 USDC is `10000000`). Times are Unix seconds.
+
+| Who | Path | What it does |
+|---|---|---|
+| Anyone | `GET /v1/auth/challenge?address=` | Starts signing in |
+| Anyone | `POST /v1/auth/verify` | Finishes signing in, and sets a cookie |
+| Owner | `POST /v1/auth/signout` | Signs out |
+| Owner | `GET /v1/me` | Their address and email |
+| Owner | `PUT` or `DELETE /v1/me/email` | Sets or removes their email |
+| Owner | `DELETE /v1/me` | Erases everything we hold about them |
+| Link | `POST /v1/email/confirm` | Confirms an email |
+| Owner | `GET /v1/vaults` | Each vault's friend |
+| Owner | `PUT` or `DELETE /v1/vaults/:id/friend` | Invites or removes a friend |
+| Owner | `GET /v1/vaults/:id/history` | What happened, newest first |
+| Owner | `GET /v1/vaults/:id/messages` | What the friend wrote |
+| Friend | `GET /v1/friend/:token` | What their page shows |
+| Friend | `POST /v1/friend/:token/accept`, `/decline`, `/stop` | Their answer |
+| Friend | `POST /v1/friend/:token/messages` | Writes to the owner |
+| Host | `GET /healthz`, `GET /readyz` | Whether it's running, and whether it's up to date |
+
+Signing in follows [SEP-10](https://github.com/stellar/stellar-protocol/blob/master/ecosystem/sep-0010.md): the wallet signs a transaction that can never be sent. It checks the account's own key, so accounts that need several signers can't sign in yet.
+
+## How messages work
+
+1. The owner invites one friend for a vault. The friend gets **one** email.
+2. Nothing more is sent unless the friend says yes. Opening a link never answers for them.
+3. From then on, the friend hears when the owner asks to open early, changes their mind, or opens the vault.
+4. Every email has a link to stop. Stopping lasts, and the owner can't invite that address to the same vault again.
+
+Each email is saved in the same step as the event that caused it, then checked again just before it's sent. An alert that is no longer true is dropped. If the service crashes at the exact moment of sending, it repeats the same key, which the email provider uses to ignore the copy.
+
+The friend never sees the amount, the goal or the wallet address. The vault's name and dates are on the public ledger.
+
+## What it keeps
+
+| What | How it's kept | For how long |
+|---|---|---|
+| Emails, first names and messages | Encrypted with AES-256-GCM | Until the owner erases them. A removed or declined friend is deleted after 30 days |
+| Sign-in cookies and friends' links | Only a hash of the cookie. Links are encrypted, because later emails need them | 7 days for cookies |
+| Vault details and history | A copy of the public ledger | While the service runs |
+| Sent email records, without their text | As they are | 30 days, except reminders |
+
+Logs never hold emails, names, messages, cookies or links. Erasing can't touch the blockchain: anything a vault put there stays public.
+
+## If Stellar forgets
+
+Public servers keep events only for a limited time. If this service is off for longer than that, it reads each vault's current state from the contract and carries on. `gapBeforeLedger` in `/readyz` then says where the history may be incomplete. It never makes up what it missed.
+
+Testnet is reset now and then. That needs a new contract and an empty database, and the service says so instead of guessing.
+
+## Tests
+
+They need Postgres, and use a new schema each time:
+
+```bash
+TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres npm test
+npm run test:live           # reads the real contract on Testnet
+```
+
+## The other parts
+
+- [breakday-contract](https://github.com/UseBreakday/breakday-contract): the lock
+- [breakday-frontend](https://github.com/UseBreakday/breakday-frontend): the web app
+- [breakday-deploy](https://github.com/UseBreakday/breakday-deploy): setup and end-to-end tests
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as [SECURITY.md](SECURITY.md) explains.
+
+## Licence
+
+[MIT](LICENSE)

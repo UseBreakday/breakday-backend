@@ -1,0 +1,44 @@
+{
+  "name": "breakday-backend",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Messages, reminders and history for Breakday vaults",
+  "repository": "github:UseBreakday/breakday-backend",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "tsx watch --env-file=.env src/main.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "migrate": "tsx --env-file=.env src/migrate.ts",
+    "lint": "oxlint --deny-warnings src tests",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --exclude tests/live.test.ts",
+    "test:live": "vitest run tests/live.test.ts"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.6",
+    "@fastify/cors": "11.4.3",
+    "@fastify/rate-limit": "11.3.1",
+    "@fastify/swagger": "9.10.0",
+    "@fastify/type-provider-typebox": "6.3.1",
+    "@stellar/stellar-sdk": "17.5.0",
+    "fastify": "5.12.10",
+    "pg": "8.23.1",
+    "typebox": "1.4.12"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "oxlint": "1.99.0",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  },
+  "overrides": {
+    "axios": "1.23.0"
+  }
+}

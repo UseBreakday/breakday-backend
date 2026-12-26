@@ -1,0 +1,12 @@
+{
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error"
+  },
+  "rules": {
+    "no-shadow": "off",
+    "no-await-in-loop": "off",
+    "consistent-function-scoping": "off",
+    "oxc/no-async-endpoint-handlers": "off"
+  }
+}

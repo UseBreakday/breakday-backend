@@ -1,0 +1,239 @@
+import cookie from '@fastify/cookie';
+import cors from '@fastify/cors';
+import rateLimit from '@fastify/rate-limit';
+import swagger from '@fastify/swagger';
+import { TypeBoxValidatorCompiler, type TypeBoxTypeProvider } from '@fastify/type-provider-typebox';
+import { StrKey } from '@stellar/stellar-sdk';
+import Fastify, { type FastifyReply, type FastifyRequest, type FastifyServerOptions } from 'fastify';
+import { Type as T } from 'typebox';
+import type { Chain } from './chain.js';
+import type { Config } from './config.js';
+import { transaction, type Db } from './db.js';
+import { queue } from './outbox.js';
+import type { Secrets } from './secrets.js';
+import { SESSION_SECONDS, SignIn } from './signin.js';
+import { saveVault, stateOf, type VaultRow } from './vaults.js';
+
+const INVITES_A_DAY = 5, INVITES_PER_PERSON = 3, MESSAGES_A_DAY = 10, PAGE = 50, MAX_LAG_SECONDS = 120;
+
+class Problem extends Error {
+  constructor(readonly status: number, readonly code: string, message: string) { super(message); }
+}
+const noVault = () => new Problem(404, 'vault_not_found', 'We couldn\'t find that vault.');
+const badLink = () => new Problem(404, 'link_not_valid', 'This link doesn\'t work any more.');
+
+const Fail = T.Object({ error: T.Object({ code: T.String(), message: T.String() }) });
+const Empty = T.Null({ description: 'Done' });
+const answers = <S extends Parameters<typeof T.Object>[0] | ReturnType<typeof T.Object>>(ok: S) => ({ 200: ok, '4xx': Fail, '5xx': Fail });
+const done = { 204: Empty, '4xx': Fail, '5xx': Fail };
+const Address = T.String({ minLength: 56, maxLength: 56, pattern: '^G[A-Z2-7]{55}$' });
+const Email = T.String({ minLength: 3, maxLength: 254, pattern: '^[^\\s@<>"\',;:\\\\()\\[\\]]+@[^\\s@<>"\',;:\\\\()\\[\\]]+\\.[^\\s@<>"\',;:\\\\()\\[\\]]{2,}$' });
+const VaultId = T.Object({ id: T.Integer({ minimum: 0, maximum: 4_294_967_295 }) });
+const Token = T.Object({ token: T.String({ minLength: 32, maxLength: 32, pattern: '^[A-Za-z0-9_-]{32}$' }) });
+const Status = T.Union([T.Literal('invited'), T.Literal('accepted'), T.Literal('declined'), T.Literal('stopped')]);
+type Status = 'invited' | 'accepted' | 'declined' | 'stopped';
+
+export interface Parts { config: Config; db: Db; chain: Chain; secrets: Secrets; logger?: FastifyServerOptions['logger'] }
+
+export async function buildApp({ config, db, chain, secrets, logger = false }: Parts) {
+  const app = Fastify({
+    logger, bodyLimit: 16_384, requestTimeout: 20_000, trustProxy: (_address, hop) => hop < config.trustedProxies,
+    routerOptions: { maxParamLength: 100 },
+  }).withTypeProvider<TypeBoxTypeProvider>();
+  app.setValidatorCompiler(TypeBoxValidatorCompiler);
+  const signIn = new SignIn(db, secrets, config);
+  // Browsers only accept the __Host- name over https, and it stops other subdomains from setting it.
+  const cookieName = config.production ? '__Host-breakday' : 'breakday';
+  const cookieOptions = { httpOnly: true, secure: config.production || config.sameSite === 'none', sameSite: config.sameSite, path: '/' };
+
+  await app.register(cookie);
+  await app.register(cors, { origin: config.allowedOrigins, credentials: true, methods: ['GET', 'POST', 'PUT', 'DELETE'], maxAge: 600 });
+  await app.register(rateLimit, { max: 120, timeWindow: '1 minute', errorResponseBuilder: () => new Problem(429, 'slow_down', 'That\'s a lot of requests. Wait a minute and try again.') });
+  await app.register(swagger, { openapi: { info: { title: 'Breakday', version: '1', description: 'Messages, reminders and history for Breakday vaults. It never holds or moves money.' } } });
+
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('cache-control', 'no-store').header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer').header('content-security-policy', "default-src 'none'; frame-ancestors 'none'");
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return;
+    // A browser always sends Origin on these, so another site can't use someone's session.
+    if (!req.headers.origin || !config.allowedOrigins.includes(req.headers.origin)) throw new Problem(403, 'wrong_origin', 'This request didn\'t come from Breakday.');
+  });
+  app.setErrorHandler((error, req, reply) => {
+    const known = error instanceof Problem ? error : (error as { validation?: unknown }).validation ? new Problem(400, 'check_input', 'Something in that request isn\'t right. Check it and try again.')
+      : (error as { statusCode?: number }).statusCode === 413 ? new Problem(413, 'too_large', 'That\'s too long.')
+      : ((error as { statusCode?: number }).statusCode ?? 500) < 500 ? new Problem(400, 'bad_request', 'We couldn\'t read that request.') : null;
+    if (!known) req.log.error({ route: req.routeOptions.url, reason: error instanceof Error ? error.name : 'unknown', code: (error as { code?: string }).code }, 'A request failed');
+    const p = known ?? new Problem(500, 'our_problem', 'Something went wrong on our side. Your money isn\'t affected. Please try again.');
+    return reply.code(p.status).send({ error: { code: p.code, message: p.message } });
+  });
+  app.setNotFoundHandler((_req, reply) => reply.code(404).send({ error: { code: 'not_found', message: 'There\'s nothing here.' } }));
+
+  const owner = async (req: FastifyRequest): Promise<string> => {
+    const address = await signIn.whose(req.cookies[cookieName]);
+    if (!address) throw new Problem(401, 'sign_in', 'Please sign in with your wallet.');
+    return address;
+  };
+  const tight = (max: number, timeWindow = '1 minute') => ({ config: { rateLimit: { max, timeWindow } } });
+
+  app.get('/openapi.json', { schema: { hide: true } }, async () => app.swagger());
+  app.get('/healthz', { schema: { response: { 200: T.Object({ ok: T.Boolean() }) } } }, async () => ({ ok: true }));
+  const Ready = T.Object({ ok: T.Boolean(), lastLedger: T.Union([T.Integer(), T.Null()]), lagSeconds: T.Union([T.Integer(), T.Null()]), gapBeforeLedger: T.Union([T.Integer(), T.Null()]) });
+  app.get('/readyz', { schema: { response: { 200: Ready, 503: Ready } } }, async (_req, reply) => {
+    try {
+      const r = (await db.query<{ last_ledger: string; gap: string | null; lag: string }>('select last_ledger, gap_before_ledger as gap, extract(epoch from now() - synced_at)::bigint as lag from reader')).rows[0];
+      const lag = r ? Math.max(0, Number(r.lag)) : null, ok = lag !== null && lag < MAX_LAG_SECONDS;
+      return reply.code(ok ? 200 : 503).send({ ok, lastLedger: r ? Number(r.last_ledger) : null, lagSeconds: lag, gapBeforeLedger: r?.gap ? Number(r.gap) : null });
+    } catch {
+      return reply.code(503).send({ ok: false, lastLedger: null, lagSeconds: null, gapBeforeLedger: null });
+    }
+  });
+
+  /* Signing in */
+  app.get('/v1/auth/challenge', { ...tight(20), schema: { querystring: T.Object({ address: Address }), response: answers(T.Object({ transaction: T.String(), networkPassphrase: T.String() })) } }, async req => {
+    if (!StrKey.isValidEd25519PublicKey(req.query.address)) throw new Problem(400, 'check_input', 'That isn\'t a Stellar address.');
+    return { transaction: signIn.challenge(req.query.address), networkPassphrase: config.passphrase };
+  });
+  app.post('/v1/auth/verify', { ...tight(10), schema: { body: T.Object({ transaction: T.String({ minLength: 1, maxLength: 8000 }) }), response: answers(T.Object({ address: T.String(), expiresAt: T.Integer() })) } }, async (req, reply) => {
+    const session = await signIn.verify(req.body.transaction);
+    if (!session) throw new Problem(401, 'not_verified', 'We couldn\'t confirm that wallet. Please try signing in again.');
+    reply.setCookie(cookieName, session.token, { ...cookieOptions, maxAge: SESSION_SECONDS });
+    return { address: session.address, expiresAt: session.expiresAt };
+  });
+  app.post('/v1/auth/signout', { schema: { response: done } }, async (req, reply) => {
+    const token = req.cookies[cookieName];
+    if (token) await signIn.end(token);
+    reply.clearCookie(cookieName, cookieOptions);
+    return reply.code(204).send(null);
+  });
+
+  /* The owner */
+  app.get('/v1/me', { schema: { response: answers(T.Object({ address: T.String(), email: T.Union([T.String(), T.Null()]), emailVerified: T.Boolean() })) } }, async req => {
+    const address = await owner(req);
+    const r = (await db.query<{ email_sealed: string | null; email_verified_at: Date | null }>('select email_sealed, email_verified_at from owners where address = $1', [address])).rows[0];
+    return { address, email: r?.email_sealed ? secrets.open(r.email_sealed) : null, emailVerified: !!r?.email_verified_at };
+  });
+  app.put('/v1/me/email', { ...tight(5, '10 minutes'), schema: { body: T.Object({ email: Email }), response: done } }, async (req, reply) => {
+    const address = await owner(req), token = secrets.token(), hash = secrets.hash('email', token);
+    await transaction(db, async q => {
+      await q.query(
+        `insert into owners (address, email_sealed, email_token_hash, email_token_expires_at) values ($1, $2, $3, now() + interval '1 day')
+         on conflict (address) do update set email_sealed = excluded.email_sealed, email_verified_at = null, email_token_hash = excluded.email_token_hash, email_token_expires_at = excluded.email_token_expires_at`,
+        [address, secrets.seal(req.body.email.toLowerCase()), hash]);
+      await queue(q, { once: `confirm:${hash}`, kind: 'confirm_email', owner: address, data: { token: secrets.seal(token) } });
+    });
+    return reply.code(204).send(null);
+  });
+  app.delete('/v1/me/email', { schema: { response: done } }, async (req, reply) => {
+    await db.query('update owners set email_sealed = null, email_verified_at = null, email_token_hash = null where address = $1', [await owner(req)]);
+    return reply.code(204).send(null);
+  });
+  app.post('/v1/email/confirm', { ...tight(10), schema: { body: Token, response: done } }, async (req, reply) => {
+    const r = await db.query('update owners set email_verified_at = coalesce(email_verified_at, now()) where email_token_hash = $1 and email_token_expires_at > now()', [secrets.hash('email', req.body.token)]);
+    if (!r.rowCount) throw badLink();
+    return reply.code(204).send(null);
+  });
+  app.delete('/v1/me', { schema: { response: done, description: 'Erases everything we hold about the owner that isn\'t on the public ledger.' } }, async (req, reply) => {
+    const address = await owner(req);
+    await transaction(db, async q => {
+      await q.query('delete from outbox where owner = $1 and sent_at is null', [address]);
+      for (const table of ['messages', 'friends', 'sessions'] as const) await q.query(`delete from ${table} where ${table === 'sessions' ? 'address' : 'owner'} = $1`, [address]);
+      await q.query('delete from owners where address = $1', [address]);
+    });
+    reply.clearCookie(cookieName, cookieOptions);
+    return reply.code(204).send(null);
+  });
+
+  /* The owner's vaults */
+  app.get('/v1/vaults', { schema: { response: answers(T.Object({ vaults: T.Array(T.Object({ id: T.Integer(), friend: T.Union([T.Object({ firstName: T.String(), status: Status }), T.Null()]) })) })) } }, async req => {
+    const address = await owner(req);
+    const r = await db.query<{ id: string; first_name_sealed: string | null; status: Status | null }>(
+      'select v.id, f.first_name_sealed, f.status from vaults v left join friends f on f.owner = v.owner and f.vault_id = v.id and f.removed_at is null where v.owner = $1 order by v.id limit 1000', [address]);
+    return { vaults: r.rows.map(v => ({ id: Number(v.id), friend: v.first_name_sealed && v.status ? { firstName: secrets.open(v.first_name_sealed), status: v.status } : null })) };
+  });
+  const Name = (max: number) => T.String({ minLength: 1, maxLength: max, pattern: '\\S' });
+  app.put('/v1/vaults/:id/friend', { ...tight(10), schema: { params: VaultId, body: T.Object({ firstName: Name(40), email: Email, ownerName: T.Optional(Name(40)) }), response: done } }, async (req, reply) => {
+    const address = await owner(req), { id } = req.params, vault = await chain.vault(address, id);
+    if (!vault) throw noVault();
+    if (vault.closed) throw new Problem(409, 'vault_opened', 'This vault has already been opened.');
+    const email = req.body.email.toLowerCase(), emailHash = secrets.hash('friend-email', email), token = secrets.token();
+    await transaction(db, async q => {
+      await q.query('select pg_advisory_xact_lock(hashtext($1))', [`friends:${address}`]);
+      const recent = await q.query("select 1 from friends where owner = $1 and created_at > now() - interval '1 day'", [address]);
+      if ((recent.rowCount ?? 0) >= INVITES_A_DAY) throw new Problem(429, 'invite_limit', `You can invite ${INVITES_A_DAY} friends a day. Try again tomorrow.`);
+      const crowd = await q.query("select 1 from friends where email_hash = $1 and created_at > now() - interval '1 day'", [emailHash]);
+      if ((crowd.rowCount ?? 0) >= INVITES_PER_PERSON) throw new Problem(429, 'invite_limit', 'That person has had enough invitations for today. Try again tomorrow.');
+      const no = await q.query("select 1 from friends where owner = $1 and vault_id = $2 and email_hash = $3 and status in ('declined', 'stopped')", [address, id, emailHash]);
+      if (no.rowCount) throw new Problem(409, 'friend_said_no', 'That person asked not to get messages about this vault. Please choose someone else.');
+      await saveVault(q, address, vault);
+      await q.query('update friends set removed_at = now() where owner = $1 and vault_id = $2 and removed_at is null', [address, id]);
+      const f = await q.query<{ id: string }>(
+        'insert into friends (owner, vault_id, first_name_sealed, owner_name_sealed, email_sealed, email_hash, token_sealed, token_hash) values ($1,$2,$3,$4,$5,$6,$7,$8) returning id',
+        [address, id, secrets.seal(req.body.firstName.trim()), req.body.ownerName ? secrets.seal(req.body.ownerName.trim()) : null, secrets.seal(email), emailHash, secrets.seal(token), secrets.hash('friend', token)]);
+      const friendId = f.rows[0]!.id;
+      await queue(q, { once: `invite:${friendId}`, kind: 'invite', owner: address, vaultId: id, friendId });
+    });
+    return reply.code(204).send(null);
+  });
+  app.delete('/v1/vaults/:id/friend', { schema: { params: VaultId, response: done } }, async (req, reply) => {
+    await db.query('update friends set removed_at = now() where owner = $1 and vault_id = $2 and removed_at is null', [await owner(req), req.params.id]);
+    return reply.code(204).send(null);
+  });
+  const Item = T.Object({ type: T.String(), amount: T.Union([T.String(), T.Null()]), at: T.Integer(), txHash: T.String() });
+  app.get('/v1/vaults/:id/history', { schema: { params: VaultId, querystring: T.Object({ cursor: T.Optional(T.String({ maxLength: 40, pattern: '^[0-9-]+$' })) }), response: answers(T.Object({ items: T.Array(Item), nextCursor: T.Union([T.String(), T.Null()]) })) } }, async req => {
+    const address = await owner(req);
+    const { rows } = await db.query<{ id: string; type: string; amount: string | null; at: string; tx_hash: string }>(
+      'select id, type, amount, at, tx_hash from events where owner = $1 and vault_id = $2 and ($3::text is null or id < $3) order by id desc limit $4', [address, req.params.id, req.query.cursor ?? null, PAGE + 1]);
+    const items = rows.slice(0, PAGE);
+    return { items: items.map(e => ({ type: e.type, amount: e.amount, at: Number(e.at), txHash: e.tx_hash })), nextCursor: rows.length > PAGE ? items.at(-1)!.id : null };
+  });
+  app.get('/v1/vaults/:id/messages', { schema: { params: VaultId, response: answers(T.Object({ messages: T.Array(T.Object({ text: T.String(), at: T.Integer(), from: T.String() })) })) } }, async req => {
+    const { rows } = await db.query<{ text_sealed: string; at: Date; first_name_sealed: string }>(
+      'select m.text_sealed, m.at, f.first_name_sealed from messages m join friends f on f.id = m.friend_id where m.owner = $1 and m.vault_id = $2 order by m.id desc limit 100', [await owner(req), req.params.id]);
+    return { messages: rows.map(m => ({ text: secrets.open(m.text_sealed), at: Math.floor(m.at.getTime() / 1000), from: secrets.open(m.first_name_sealed) })) };
+  });
+
+  /* The friend, who has a private link and no account */
+  interface FriendRow { id: string; owner: string; vault_id: string; status: Status; first_name_sealed: string }
+  const friendBy = async (token: string): Promise<FriendRow> => {
+    const r = (await db.query<FriendRow>('select id, owner, vault_id, status, first_name_sealed from friends where token_hash = $1 and removed_at is null', [secrets.hash('friend', token)])).rows[0];
+    if (!r) throw badLink();
+    return r;
+  };
+  const vaultRow = async (f: FriendRow) => {
+    const v = (await db.query<VaultRow>('select owner, id, name, open_at, early_at, closed from vaults where owner = $1 and id = $2', [f.owner, f.vault_id])).rows[0];
+    if (!v) throw badLink();
+    return v;
+  };
+  const State = T.Union([T.Literal('shut'), T.Literal('asked'), T.Literal('openable'), T.Literal('opened')]);
+  app.get('/v1/friend/:token', { ...tight(30), schema: { params: Token, response: answers(T.Object({ status: Status, friendFirstName: T.String(), vault: T.Object({ name: T.String(), openAt: T.Integer(), earlyAt: T.Union([T.Integer(), T.Null()]), state: State }) })) } }, async req => {
+    const f = await friendBy(req.params.token), v = await vaultRow(f);
+    return { status: f.status, friendFirstName: secrets.open(f.first_name_sealed), vault: { name: v.name, openAt: Number(v.open_at), earlyAt: v.early_at === null ? null : Number(v.early_at), state: stateOf(v, Math.floor(Date.now() / 1000)) } };
+  });
+  const answer = async (req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply, to: Status, from: Status[]) => {
+    const f = await friendBy(req.params.token);
+    await transaction(db, async q => {
+      const r = await q.query('update friends set status = $2 where id = $1 and status = any($3)', [f.id, to, from]);
+      if (!r.rowCount && f.status !== to) throw new Problem(409, 'already_answered', 'You\'ve already answered this one.');
+      const v = await vaultRow(f), now = Math.floor(Date.now() / 1000);
+      // They said yes while an early opening was already waiting, so they should still hear about it.
+      if (r.rowCount && to === 'accepted' && stateOf(v, now) === 'asked') await queue(q, { once: `early:${f.id}:${v.early_at}`, kind: 'friend_early', owner: f.owner, vaultId: Number(f.vault_id), friendId: f.id, data: { earlyAt: Number(v.early_at) } });
+    });
+    return reply.code(204).send(null);
+  };
+  const friendRoute = { ...tight(10), schema: { params: Token, response: done } };
+  app.post('/v1/friend/:token/accept', friendRoute, (req, reply) => answer(req, reply, 'accepted', ['invited']));
+  app.post('/v1/friend/:token/decline', friendRoute, (req, reply) => answer(req, reply, 'declined', ['invited']));
+  app.post('/v1/friend/:token/stop', friendRoute, (req, reply) => answer(req, reply, 'stopped', ['invited', 'accepted', 'declined']));
+  app.post('/v1/friend/:token/messages', { ...tight(5), schema: { params: Token, body: T.Object({ text: Name(280) }), response: done } }, async (req, reply) => {
+    const f = await friendBy(req.params.token);
+    if (f.status !== 'accepted') throw new Problem(403, 'not_a_friend_yet', 'Say yes to the invitation first.');
+    await transaction(db, async q => {
+      await q.query('select pg_advisory_xact_lock(hashtext($1))', [`messages:${f.id}`]);
+      const recent = await q.query("select 1 from messages where friend_id = $1 and at > now() - interval '1 day'", [f.id]);
+      if ((recent.rowCount ?? 0) >= MESSAGES_A_DAY) throw new Problem(429, 'message_limit', 'You\'ve sent a lot of messages today. Try again tomorrow, or give them a call.');
+      const m = await q.query<{ id: string }>('insert into messages (friend_id, owner, vault_id, text_sealed) values ($1,$2,$3,$4) returning id', [f.id, f.owner, f.vault_id, secrets.seal(req.body.text.trim())]);
+      await queue(q, { once: `message:${m.rows[0]!.id}`, kind: 'owner_message', owner: f.owner, vaultId: Number(f.vault_id), friendId: f.id, data: { messageId: m.rows[0]!.id } });
+    });
+    return reply.code(204).send(null);
+  });
+  return app;
+}
