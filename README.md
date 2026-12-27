@@ -173,4 +173,6 @@ Deploy this backend before the matching frontend. Startup runs migration 008. Se
 
 Joining requires a signed wallet session. The first join fixes the referral, if any. A new vault needs both a created event and a positive owner deposit after joining to count. Counts measure distinct enrolled wallets, not unique people. The target of 100 does not block additional participants. The dashboard includes any new funded vault, regardless of duration. Finishing means opening on or after its original date. It does not establish that the vault reached a specific balance. Erasing an account also erases its campaign data and removes referral credit.
 
+Set `FEEDBACK_EMAIL` to get each answer by email, without the wallet address. Only the newest answer goes out, at most three a day from one wallet and 40 a day in all. Erasing an account can't take back an email already sent. Without `FEEDBACK_EMAIL`, answers stay in the database.
+
 One rating and optional encrypted comment per enrolled wallet. Resubmission replaces the prior response. Read feedback only in a private terminal with the running backend environment using `node dist/feedback.js` after building. It emits JSON lines without wallet addresses. Never publish raw feedback or use a comment as a testimonial without separate consent.

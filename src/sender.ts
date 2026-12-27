@@ -12,12 +12,14 @@ import type { VaultRow } from './vaults.js';
 const MAX_TRIES = 10;
 /** Receipts for one person in a day. Saving is cheap on Stellar, and a flood would use up everyone's emails. */
 export const MOST_RECEIPTS = 20;
+/** Feedback emails in a day: from one person, and from everyone. The answers themselves are always kept. */
+export const MOST_FEEDBACK = { person: 3, all: 40 };
 interface Row { id: string; once_key: string; kind: Kind; owner: string; vault_id: string | null; friend_id: string | null; data: Record<string, unknown>; attempts: number }
 type Ready = { to: string; draft: emails.Draft } | { drop: string } | { wait: number };
 
 /** Sends what is waiting. Checks again, at the last moment, that each email should still go. */
 export class Sender {
-  constructor(private readonly db: Db, private readonly mailer: Mailer, private readonly secrets: Secrets, private readonly config: Pick<Config, 'webUrl'>, private readonly log: Log, private readonly clock = () => Date.now()) {}
+  constructor(private readonly db: Db, private readonly mailer: Mailer, private readonly secrets: Secrets, private readonly config: Pick<Config, 'webUrl' | 'feedbackEmail'>, private readonly log: Log, private readonly clock = () => Date.now()) {}
 
   async run(limit = 100): Promise<number> {
     let sent = 0;
@@ -60,6 +62,16 @@ export class Sender {
       return { to: s.open(owner.email_sealed), draft: emails.confirmEmail(`${webUrl}/#confirm-${token}`) };
     }
     if (row.kind === 'welcome') return owner?.email_sealed && owner.email_verified_at ? { to: s.open(owner.email_sealed), draft: emails.welcome(`${webUrl}/#vaults`, `${webUrl}/#profile`) } : { drop: 'no confirmed email' };
+    if (row.kind === 'feedback') {
+      const to = this.config.feedbackEmail;
+      const f = (await q.query<{ rating: number; comment_sealed: string | null }>('select rating, comment_sealed from founding where address = $1 and answered_at::text = $2', [row.owner, row.data.at])).rows[0];
+      if (!to || !f) return { drop: to ? 'replaced or erased' : 'nowhere to send' };
+      const day = (await q.query<{ mine: number; everyone: number }>("select count(*) filter (where owner = $1)::int as mine, count(*)::int as everyone from outbox where kind = 'feedback' and sent_at > $2", [row.owner, new Date(this.clock() - 86_400_000)])).rows[0]!;
+      if (day.mine >= MOST_FEEDBACK.person) return { drop: 'too many today' };
+      if (day.everyone >= MOST_FEEDBACK.all) return { wait: this.clock() + 3_600_000 };
+      const again = await q.query("select 1 from outbox where owner = $1 and kind = 'feedback' and sent_at is not null limit 1", [row.owner]);
+      return { to, draft: emails.feedback(f.rating, f.comment_sealed ? s.open(f.comment_sealed) : '', !!again.rowCount) };
+    }
     const vault = (await q.query<VaultRow>('select owner, id, name, open_at, early_at, closed from vaults where owner = $1 and id = $2', [row.owner, row.vault_id])).rows[0];
     if (!vault) return { drop: 'no vault' };
 
