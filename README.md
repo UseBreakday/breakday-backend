@@ -166,3 +166,11 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as [
 ## Licence
 
 [MIT](LICENSE)
+
+## Founding 100
+
+Deploy this backend before the matching frontend. Startup runs migration 008. Set VAULTS_CONTRACT_ID to the frontend's second Testnet contract, keep the reader running (ROLE=all or a separate worker), and check /readyz and the sync timestamp in GET /v1/founding. Existing history gaps can make activity counts incomplete.
+
+Joining requires a signed wallet session. The first join fixes the referral, if any. A new vault needs both a created event and a positive owner deposit after joining to count. Counts measure distinct enrolled wallets, not unique people. The target of 100 does not block additional participants. The dashboard includes any new funded vault, regardless of duration. Finishing means opening on or after its original date. It does not establish that the vault reached a specific balance. Erasing an account also erases its campaign data and removes referral credit.
+
+One rating and optional encrypted comment per enrolled wallet. Resubmission replaces the prior response. Read feedback only in a private terminal with the running backend environment using `node dist/feedback.js` after building. It emits JSON lines without wallet addresses. Never publish raw feedback or use a comment as a testimonial without separate consent.
