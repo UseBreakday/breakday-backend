@@ -97,6 +97,11 @@ Each email is saved in the same step as the event that caused it, then checked a
 
 The friend never sees the wallet address, and sees progress or the amount only if the owner turns that on. The vault's name and dates are on the public ledger.
 
+## Receipts and the welcome
+
+- **A receipt for each save** is off until someone turns it on. It goes only after Stellar confirms the deposit, only to a confirmed email, and at most 20 times a day. It gives the exact amount, the opening date and a link to the public record. The amount is never in the subject, because phones show that while they are locked. Money added by someone else has its own notification.
+- **One welcome** goes out the first time someone confirms an email. Changing the address later doesn't send another. People who never add an email are never asked for one.
+
 ## Groups
 
 A group is a shared goal, and never holds money. Everyone links one of their own vaults, and only they can open it. The total is always shown, and someone's own amount only if they choose. With two people, the total gives both amounts away, so the app says so. The invite link shows the goal, the date and how many people joined, but not who.
