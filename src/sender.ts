@@ -10,6 +10,8 @@ import { isQuiet, type Settings } from './settings.js';
 import type { VaultRow } from './vaults.js';
 
 const MAX_TRIES = 10;
+/** Receipts for one person in a day. Saving is cheap on Stellar, and a flood would use up everyone's emails. */
+export const MOST_RECEIPTS = 20;
 interface Row { id: string; once_key: string; kind: Kind; owner: string; vault_id: string | null; friend_id: string | null; data: Record<string, unknown>; attempts: number }
 type Ready = { to: string; draft: emails.Draft } | { drop: string } | { wait: number };
 
@@ -57,21 +59,31 @@ export class Sender {
       if (!owner?.email_sealed || owner.email_token_hash !== s.hash('email', token)) return { drop: 'replaced' };
       return { to: s.open(owner.email_sealed), draft: emails.confirmEmail(`${webUrl}/#confirm-${token}`) };
     }
+    if (row.kind === 'welcome') return owner?.email_sealed && owner.email_verified_at ? { to: s.open(owner.email_sealed), draft: emails.welcome(`${webUrl}/#vaults`, `${webUrl}/#profile`) } : { drop: 'no confirmed email' };
     const vault = (await q.query<VaultRow>('select owner, id, name, open_at, early_at, closed from vaults where owner = $1 and id = $2', [row.owner, row.vault_id])).rows[0];
     if (!vault) return { drop: 'no vault' };
 
     if (row.kind.startsWith('owner_')) {
       if (!owner?.email_sealed || !owner.email_verified_at) return { drop: 'no confirmed email' };
       const settings = owner.settings_sealed ? JSON.parse(s.open(owner.settings_sealed)) as Settings : null;
+      // The only one of these that is off until someone asks for it.
+      if (row.kind === 'owner_receipt' && !settings?.notify.receipts) return { drop: 'turned off' };
       if (settings) {
         const { notify } = settings;
-        if (!(row.kind === 'owner_message' ? notify.messages : row.kind === 'owner_tomorrow' ? notify.before : row.kind === 'owner_plan' ? notify.plans !== false : notify.day)) return { drop: 'turned off' };
+        if (!(row.kind === 'owner_message' ? notify.messages : row.kind === 'owner_tomorrow' ? notify.before : row.kind === 'owner_plan' ? notify.plans !== false : row.kind === 'owner_receipt' ? notify.receipts : notify.day)) return { drop: 'turned off' };
         if (isQuiet(settings, this.clock())) return { wait: this.clock() + 15 * 60_000 };
       }
       const to = s.open(owner.email_sealed), link = `${webUrl}/#vault-${vault.id}`;
       if (row.kind === 'owner_message') {
         const m = (await q.query<{ text_sealed: string; first_name_sealed: string }>('select m.text_sealed, f.first_name_sealed from messages m join friends f on f.id = m.friend_id where m.id = $1', [row.data.messageId])).rows[0];
         return m ? { to, draft: emails.ownerMessage(s.open(m.first_name_sealed), vault.name, s.open(m.text_sealed), link) } : { drop: 'erased' };
+      }
+      if (row.kind === 'owner_receipt') {
+        const e = (await q.query<{ amount: string; at: string; tx_hash: string }>("select amount, at, tx_hash from events where id = $1 and type = 'deposited'", [row.data.eventId])).rows[0];
+        if (!e || now > Number(e.at) + 7 * 86_400) return { drop: 'too late' };
+        const today = await q.query("select 1 from outbox where owner = $1 and kind = 'owner_receipt' and sent_at > $2", [row.owner, new Date(this.clock() - 86_400_000)]);
+        if ((today.rowCount ?? 0) >= MOST_RECEIPTS) return { drop: 'too many today' };
+        return { to, draft: emails.ownerReceipt({ vault: vault.name, amount: BigInt(e.amount), at: Number(e.at), openAt: Number(vault.open_at), tx: e.tx_hash, zone: settings!.timezone }, link) };
       }
       if (vault.closed) return { drop: 'already opened' };
       if (row.kind === 'owner_plan') {

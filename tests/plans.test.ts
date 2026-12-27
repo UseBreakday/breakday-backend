@@ -13,6 +13,7 @@ const confirmed = async () => {
   await w.call('PUT', '/v1/me/email', { cookie: p.cookie, body: { email: 'ada@example.com' } });
   await w.sender.run();
   await w.call('POST', '/v1/email/confirm', { body: { token: w.tokenIn(w.sent[0]!) } });
+  await w.sender.run();
   w.sent.length = 0;
   return p;
 };

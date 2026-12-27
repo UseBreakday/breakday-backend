@@ -156,17 +156,19 @@ test('reminds the owner once the day before and once on the day', async () => {
   await w.sender.run();
   expect(subjects()).toEqual(['Confirm your email for Breakday']);
   expect((await w.call('POST', '/v1/email/confirm', { body: { token: w.tokenIn(w.sent[0]!) } })).status).toBe(204);
+  await w.sender.run();
   expect((await w.call('GET', '/v1/me', { cookie: me.cookie })).body).toMatchObject({ email: 'ada@example.com', emailVerified: true });
   for (let i = 0; i < 2; i++) { await remind(w.db, now); await w.sender.run(); }
   w.later(21 * 3_600_000);
   for (let i = 0; i < 2; i++) { await remind(w.db, now + 21 * 3600); await w.sender.run(); }
-  expect(subjects().slice(1)).toEqual(['"Rent" opens tomorrow', '"Rent" is ready to open']);
+  expect(subjects().slice(1)).toEqual(['Welcome to Breakday', '"Rent" opens tomorrow', '"Rent" is ready to open']);
 });
 test('names and messages can\'t become code or extra headers', async () => {
   const p = await w.pair();
   await w.call('PUT', '/v1/me/email', { cookie: p.cookie, body: { email: 'ada@example.com' } });
   await w.work();
   await w.call('POST', '/v1/email/confirm', { body: { token: w.tokenIn(w.sent[0]!) } });
+  await w.sender.run();
   w.sent.length = 0;
   await w.call('POST', `/v1/friend/${p.token}/messages`, { body: { text: '<script>alert(1)</script>' } });
   await w.sender.run();

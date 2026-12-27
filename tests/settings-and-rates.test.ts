@@ -43,6 +43,7 @@ test('reminders wait for quiet hours to end, and stop when turned off', async ()
   await w.call('PUT', '/v1/me/email', { cookie: p.cookie, body: { email: 'ada@example.com' } });
   await w.sender.run();
   await w.call('POST', '/v1/email/confirm', { body: { token: w.tokenIn(w.sent[0]!) } });
+  await w.sender.run();
   w.sent.length = 0;
   await w.call('PUT', '/v1/me/settings', { cookie: p.cookie, body: { ...settings, timezone: 'UTC', notify } });
   await w.call('POST', `/v1/friend/${p.token}/messages`, { body: { text: 'Hold on' } });

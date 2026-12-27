@@ -72,6 +72,8 @@ export class Reader {
       [e.id, e.owner, e.vaultId, e.type, e.amount?.toString() ?? null, e.at, e.ledger, e.txHash, e.sender],
     );
     if (!r.rowCount) return false;
+    // Whether they want receipts is checked when it is sent, where their choices can be read.
+    if (e.type === 'deposited' && (await q.query('select 1 from owners where address = $1 and email_verified_at is not null', [e.owner])).rowCount) await queue(q, { once: `receipt:${e.id}`, kind: 'owner_receipt', owner: e.owner, vaultId: e.vaultId, data: { eventId: e.id } });
     if (e.type === 'contributed') await nudge(q, { once: `added:${e.id}`, kind: 'added', owner: e.owner, vaultId: e.vaultId });
     const friend = (await q.query<{ id: string }>("select id from friends where owner = $1 and vault_id = $2 and removed_at is null and status = 'accepted'", [e.owner, e.vaultId])).rows[0];
     if (friend) {
