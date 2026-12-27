@@ -1,3 +1,4 @@
+import { metrics, membership } from './founding.js';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
 import rateLimit from '@fastify/rate-limit';
@@ -166,6 +167,43 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   });
 
   /* Preferences. The app keeps its own copy, and this one follows people to other devices. */
+  const Count = T.Integer({ minimum: 0 });
+  const Member = T.Object({ address: Address, member: T.Union([T.Null(), T.Object({
+    code: Token.properties.token, vaults: Count, referrals: Count, answered: T.Boolean(), finished: T.Boolean(),
+  })]) });
+  app.get('/v1/founding', { schema: { response: answers(T.Object({
+    enrolled: Count, active: Count, repeat: Count, topped: Count, finished: Count,
+    asked: Count, cancelled: Count, invited: Count, referred: Count, responses: Count,
+    rating: T.Union([T.Number(), T.Null()]), synced: T.Union([T.Number(), T.Null()]), gap: T.Boolean(),
+  })) } }, async () => metrics(db));
+  app.get('/v1/me/founding', { schema: { response: answers(Member) } }, async req => membership(db, await owner(req)));
+  app.post('/v1/me/founding', { ...tight(10), schema: {
+    body: T.Object({ address: Address, referral: T.Optional(Token.properties.token) }, { additionalProperties: false }),
+    response: answers(Member),
+  } }, async req => {
+    const address = await owner(req);
+    if (address !== req.body.address) throw new Problem(403, 'wallet_changed', 'Sign in again with this wallet.');
+    await transaction(db, async q => {
+      await q.query('insert into owners(address) values ($1) on conflict do nothing', [address]);
+      await q.query(`insert into founding(address,code,invited_by)
+        values ($1,$2,(select address from founding where code=$3 and address<>$1))
+        on conflict(address) do nothing`, [address, secrets.token(), req.body.referral ?? null]);
+    });
+    return membership(db, address);
+  });
+  app.put('/v1/me/founding/feedback', { ...tight(10), schema: {
+    body: T.Object({ address: Address, rating: T.Integer({ minimum: 1, maximum: 5 }), comment: T.String({ maxLength: 1000 }) }, { additionalProperties: false }),
+    response: done,
+  } }, async (req, reply) => {
+    const address = await owner(req);
+    const { comment, rating } = req.body;
+    if (address !== req.body.address) throw new Problem(403, 'wallet_changed', 'Sign in again with this wallet.');
+    const result = await db.query('update founding set rating=$2,comment_sealed=$3,answered_at=now() where address=$1',
+      [address, rating, comment.trim() ? secrets.seal(comment.trim()) : null]);
+    if (!result.rowCount) throw new Problem(403, 'join_first', 'Join the Founding 100 first.');
+    return reply.code(204).send(null);
+  });
+
   app.get('/v1/me/settings', { schema: { response: answers(T.Object({ settings: T.Union([Settings, T.Null()]) })) } }, async req => {
     const r = (await db.query<{ settings_sealed: string | null }>('select settings_sealed from owners where address = $1', [await owner(req)])).rows[0];
     return { settings: r?.settings_sealed ? JSON.parse(secrets.open(r.settings_sealed)) as Settings : null };
