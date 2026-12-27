@@ -137,8 +137,15 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     return reply.code(204).send(null);
   });
   app.post('/v1/email/confirm', { ...tight(10), schema: { body: Token, response: done } }, async (req, reply) => {
-    const r = await db.query('update owners set email_verified_at = coalesce(email_verified_at, now()) where email_token_hash = $1 and email_token_expires_at > now()', [secrets.hash('email', req.body.token)]);
-    if (!r.rowCount) throw badLink();
+    const known = await transaction(db, async q => {
+      const hash = secrets.hash('email', req.body.token);
+      const r = (await q.query<{ address: string }>('update owners set email_verified_at = coalesce(email_verified_at, now()) where email_token_hash = $1 and email_token_expires_at > now() returning address', [hash])).rows[0];
+      if (!r) return false;
+      const first = await q.query('update owners set welcomed_at = now() where address = $1 and welcomed_at is null', [r.address]);
+      if (first.rowCount) await queue(q, { once: `welcome:${hash}`, kind: 'welcome', owner: r.address });
+      return true;
+    });
+    if (!known) throw badLink();
     return reply.code(204).send(null);
   });
   app.delete('/v1/me', { schema: { response: done, description: 'Erases everything we hold about the owner that isn\'t on the public ledger.' } }, async (req, reply) => {
