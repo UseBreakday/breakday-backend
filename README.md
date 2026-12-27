@@ -69,7 +69,10 @@ The running service describes itself at `/openapi.json`. Amounts are text, in US
 | Owner | `GET` or `POST /v1/skips` | Deposits marked "I didn't spend it" |
 | Owner | `GET /v1/activity` | Everything that happened to all their vaults |
 | Anyone | `GET /v1/features` | Whether emails are on |
-| Anyone | `GET /v1/rates` | Exchange rates, for showing amounts only |
+| Anyone | `GET /v1/rates` | Exchange rates, for showing amounts and simulated transfers only |
+| Anyone | `GET /v1/founding` | Founding 100 totals, with no names or addresses |
+| Owner | `GET` or `POST /v1/me/founding` | Their place in the Founding 100, and joining it |
+| Owner | `PUT /v1/me/founding/feedback` | A rating and an optional comment |
 | Owner | `GET /v1/vaults/:id/history` | What happened, newest first |
 | Owner | `GET /v1/vaults/:id/messages` | What the friend wrote |
 | Owner | `POST /v1/vaults/:id/friend/link`, `PUT .../friend/share` | A link to share themselves, and what the friend may see |
@@ -142,7 +145,7 @@ Testnet is reset now and then. That needs a new contract and an empty database, 
 
 ## Exchange rates
 
-They come from [ExchangeRate-API](https://www.exchangerate-api.com)'s open access, which needs no key, changes once a day, and asks for a link wherever they are shown. The service checks twice a day and keeps the last good rates if an update fails. They are never used for payments.
+They come from [ExchangeRate-API](https://www.exchangerate-api.com)'s open access, which needs no key, changes once a day, and asks for a link wherever they are shown. The service checks twice a day and keeps the last good rates if an update fails. They are never used for payments. The website also uses them for its simulated deposits and withdrawals, where only test USDC moves.
 
 ## Tests
 
