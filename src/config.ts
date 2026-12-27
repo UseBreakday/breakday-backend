@@ -27,6 +27,8 @@ export interface Config {
   trustedProxies: number;
   /** Signs notifications for phones and browsers. Without a key there are none. */
   push: PushKeys | null;
+  /** Where the team reads feedback. Empty keeps it in the database only. */
+  feedbackEmail: string;
   mail: { provider: 'log' } | { provider: 'off' } | { provider: 'resend'; apiKey: string; from: string };
 }
 
@@ -103,6 +105,9 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const provider = one('MAIL_PROVIDER', ['log', 'resend', 'off'], 'log');
   if (production && provider === 'log') wrong.push('MAIL_PROVIDER can\'t be "log" in production, because it writes emails to the log');
 
+  const feedbackEmail = env.FEEDBACK_EMAIL?.trim() ?? '';
+  if (feedbackEmail && !/^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/.test(feedbackEmail)) wrong.push('FEEDBACK_EMAIL must be one email address');
+
   let push: PushKeys | null = null;
   const pushSecret = env.PUSH_KEY?.trim();
   if (pushSecret) try { push = pushKeys(bytes('PUSH_KEY', pushSecret)); } catch { wrong.push('PUSH_KEY must be 32 random bytes in base64'); }
@@ -128,6 +133,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     sameSite,
     trustedProxies: number('TRUSTED_PROXIES', '0', 10),
     push,
+    feedbackEmail,
     mail: provider === 'resend' ? { provider, apiKey: text('MAIL_API_KEY'), from: text('MAIL_FROM') } : { provider },
   };
   if (wrong.length) throw new Error(`These settings need fixing:\n- ${[...new Set(wrong)].join('\n- ')}`);

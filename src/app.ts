@@ -198,9 +198,12 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     const address = await owner(req);
     const { comment, rating } = req.body;
     if (address !== req.body.address) throw new Problem(403, 'wallet_changed', 'Sign in again with this wallet.');
-    const result = await db.query('update founding set rating=$2,comment_sealed=$3,answered_at=now() where address=$1',
-      [address, rating, comment.trim() ? secrets.seal(comment.trim()) : null]);
-    if (!result.rowCount) throw new Problem(403, 'join_first', 'Join the Founding 100 first.');
+    await transaction(db, async q => {
+      const saved = (await q.query<{ at: string }>('update founding set rating=$2,comment_sealed=$3,answered_at=clock_timestamp() where address=$1 returning answered_at::text as at',
+        [address, rating, comment.trim() ? secrets.seal(comment.trim()) : null])).rows[0];
+      if (!saved) throw new Problem(403, 'join_first', 'Join the Founding 100 first.');
+      if (config.feedbackEmail) await queue(q, { once: `feedback:${secrets.token()}`, kind: 'feedback', owner: address, data: { at: saved.at } });
+    });
     return reply.code(204).send(null);
   });
 

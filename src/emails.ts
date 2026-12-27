@@ -21,6 +21,12 @@ export interface Names { friend: string; owner: string | null; vault: string }
 const who = (n: Names) => line(n.owner ?? '') || 'Someone you know';
 
 export const confirmEmail = (link: string) => build({ subject: 'Confirm your email for Breakday', body: ['Press the button to get a reminder when your vaults are about to open. The link works for one day.', "If you didn't ask for this, you can ignore it."], button: ['Confirm my email', link], foot: FOOT });
+/** For the team. It never says whose wallet it came from. */
+export const feedback = (rating: number, comment: string, again: boolean) => build({
+  subject: `Feedback: ${rating} out of 5${again ? ', changed' : ''}`,
+  body: [`Someone in the Founding 100 gave Breakday ${rating} out of 5 for how easy it is to use.`, ...(again ? ['This replaces an answer they sent before.'] : []), comment ? 'They wrote:' : "They didn't leave a comment."],
+  ...(comment ? { quote: comment } : {}), foot: 'This is private. Ask before you share it, and never publish it as a testimonial without their permission.',
+});
 export const invite = (n: Names, link: string) => build({
   subject: `${who(n)} chose you as their Breakday friend`, hello: n.friend,
   body: [`${who(n)} is saving for "${line(n.vault)}" and has locked the money away until a day they chose.`, 'If they ask to open it early, we would like to tell you, so you can check in with them. You can never see or touch the money.', "We won't email you again unless you say yes."],
