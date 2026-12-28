@@ -1,3 +1,4 @@
+import { chat, ChatError } from "./chat.js";
 import { metrics, membership } from './founding.js';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
@@ -83,6 +84,16 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   /** Nobody is told that an email is on its way when it isn't. */
   const needsMail = () => { if (config.mail.provider === 'off') throw new Problem(503, 'emails_off', 'Emails aren\'t turned on yet, so this has to wait.'); };
   const tight = (max: number, timeWindow = '1 minute') => ({ config: { rateLimit: { max, timeWindow } } });
+  app.post('/v1/chat', { ...tight(60), schema: { body: T.Object({
+    action:T.String({maxLength:16}), handle:T.Optional(T.String({maxLength:20})),
+    photo:T.Optional(T.String({maxLength:9216})), text:T.Optional(T.String({maxLength:1000})),
+    pair:T.Optional(T.String({pattern:'^[1-9][0-9]{0,17}$'})), post:T.Optional(T.String({pattern:'^[1-9][0-9]{0,17}$'}))
+  }) } }, async (req,reply) => {
+    const me = await owner(req);
+    reply.header('Cache-Control','no-store');
+    try { return await transaction(db,q=>chat(q,secrets,me,req.body)); }
+    catch (e) { if (e instanceof ChatError) throw new Problem(400,'chat',e.message); throw e; }
+  });
 
   app.get('/openapi.json', { schema: { hide: true } }, async () => app.swagger());
   app.get('/healthz', { schema: { response: { 200: T.Object({ ok: T.Boolean() }) } } }, async () => ({ ok: true }));
