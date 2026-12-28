@@ -5,6 +5,7 @@ const TESTNET = 'Test SDF Network ; September 2015';
 
 export type Role = 'all' | 'web' | 'worker';
 export interface Config {
+  turn?: {url:string;secret:string};
   production: boolean;
   role: Role;
   port: number;
@@ -112,7 +113,11 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const pushSecret = env.PUSH_KEY?.trim();
   if (pushSecret) try { push = pushKeys(bytes('PUSH_KEY', pushSecret)); } catch { wrong.push('PUSH_KEY must be 32 random bytes in base64'); }
 
+  const relay = env.CHAT_TURN_URL?.trim(), key = env.CHAT_TURN_SECRET?.trim();
+  if ((relay || key) && (!relay || !/^turns?:[^@\s]+$/.test(relay) || !key || key.length<32))
+    throw Error('Configure both CHAT_TURN_URL and a strong CHAT_TURN_SECRET.');
   const config: Config = {
+    ...(relay&&key?{turn:{url:relay,secret:key}}:{}),
     production,
     role: one('ROLE', ['all', 'web', 'worker'], 'all'),
     port: number('PORT', '8080', 65_535),

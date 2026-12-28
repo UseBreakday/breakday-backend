@@ -84,14 +84,47 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   /** Nobody is told that an email is on its way when it isn't. */
   const needsMail = () => { if (config.mail.provider === 'off') throw new Problem(503, 'emails_off', 'Emails aren\'t turned on yet, so this has to wait.'); };
   const tight = (max: number, timeWindow = '1 minute') => ({ config: { rateLimit: { max, timeWindow } } });
-  app.post('/v1/chat', { ...tight(60), schema: { body: T.Object({
+  // Stream only change hints. Message contents still require an authorized thread read.
+  const listeners=new Map<string,Set<(who:string,event:string)=>void>>();
+  app.get('/v1/chat/events/:pair',{...tight(12),schema:{params:T.Object({pair:T.String({pattern:'^[1-9][0-9]{0,17}$'})})}},async(req,reply)=>{
+    const me=await owner(req), pair=req.params.pair;
+    if(!(await db.query("select 1 from chat_pairs where id=$1 and state='accepted' and $2 in (inviter,invited)",[pair,me])).rowCount)
+      throw new Problem(403,'chat','Conversation unavailable.');
+    const group=listeners.get(pair)??new Set<(who:string,event:string)=>void>();
+    if(group.size>=12)throw new Problem(429,'chat','Too many open tabs.');
+    listeners.set(pair,group);
+    reply.hijack();
+    const out=reply.raw;
+    out.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Accel-Buffering':'no',
+      ...(req.headers.origin&&config.allowedOrigins.includes(req.headers.origin)?{'Access-Control-Allow-Origin':req.headers.origin,'Access-Control-Allow-Credentials':'true'}:{})});
+    out.write(': ready\n\n');
+    const hint=(who:string,event:string)=>{
+      if(who!==me&&!out.writableNeedDrain)out.write('data: '+event+'\n\n');
+      if(event==='closed')out.end();
+    };
+    group.add(hint);
+    const keep=setInterval(()=>{if(!out.writableNeedDrain)out.write(': ping\n\n')},18000);
+    const expire=setTimeout(()=>out.end(),240000);
+    out.on('close',()=>{clearInterval(keep);clearTimeout(expire);group.delete(hint);if(!group.size)listeners.delete(pair)});
+  });
+  app.post('/v1/chat', { bodyLimit:1_350_000, ...tight(60), schema: { body: T.Object({
+    clientId:T.Optional(T.String({format:'uuid'})),
+    data:T.Optional(T.String({maxLength:1333336})), mime:T.Optional(T.String({maxLength:32})),
     action:T.String({maxLength:16}), handle:T.Optional(T.String({maxLength:20})),
     photo:T.Optional(T.String({maxLength:9216})), text:T.Optional(T.String({maxLength:1000})),
     pair:T.Optional(T.String({pattern:'^[1-9][0-9]{0,17}$'})), post:T.Optional(T.String({pattern:'^[1-9][0-9]{0,17}$'}))
   }) } }, async (req,reply) => {
     const me = await owner(req);
     reply.header('Cache-Control','no-store');
-    try { return await transaction(db,q=>chat(q,secrets,me,req.body)); }
+    try {
+      const result=await transaction(db,q=>chat(q,secrets,me,req.body,config.turn));
+      const {pair,action}=req.body;
+      if(pair&&['typing','send','attach','read','delete','react','block','remove','offer','answer','hangup'].includes(action)){
+        const hint=action==='typing'?'typing':['block','remove'].includes(action)?'closed':'changed';
+        listeners.get(pair)?.forEach(fn=>fn(me,hint));
+      }
+      return result;
+    }
     catch (e) { if (e instanceof ChatError) throw new Problem(400,'chat',e.message); throw e; }
   });
 
