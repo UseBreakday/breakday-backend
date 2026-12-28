@@ -15,6 +15,15 @@ export async function chat(q:Q, s:Secrets, me:string, input:Input) {
     return {};
   }
   const user = (await q.query('select handle,photo from chat_users where address=$1',[me])).rows[0];
+  if (action==='summary') {
+    if(!user)return {handle:null,unread:0,requests:0};
+    const counts=(await q.query(`select
+      count(*) filter(where state='pending' and invited=$1)::int as requests,
+      coalesce(sum((select count(*) from chat_posts m where m.pair=p.id and m.author<>$1 and not m.seen))
+      filter(where state='accepted'),0)::int as unread
+      from chat_pairs p where $1 in (inviter,invited)`,[me])).rows[0];
+    return {handle:user.handle,photo:user.photo && s.open(user.photo),...counts};
+  }
   if (!user) return action === 'list' ? {handle:null} : reject();
   if (action === 'photo') {
     // Raw 48x48 RGB pixels only. No original file, location metadata or executable formats.
@@ -25,10 +34,12 @@ export async function chat(q:Q, s:Secrets, me:string, input:Input) {
   if (action === 'list') {
     const rows = (await q.query(`select p.id::text, u.handle, p.state, p.invited=$1 as incoming,
       case when p.state='accepted' then u.photo end as photo,
+      case when p.state='accepted' and $2::boolean then
+        (select sealed from chat_posts where pair=p.id order by chat_posts.id desc limit 1) end as preview,
       (select count(*)::int from chat_posts where pair=p.id and author<>$1 and not seen) as unread
       from chat_pairs p join chat_users u on u.address=case when inviter=$1 then invited else inviter end
-      where $1 in (inviter,invited) and (state<>'blocked' or blocker=$1) order by p.id desc`,[me])).rows;
-    return {handle:user.handle,photo:user.photo && s.open(user.photo), contacts:rows.map(r=>({...r,photo:r.photo && s.open(r.photo)}))};
+      where $1 in (inviter,invited) and (state<>'blocked' or blocker=$1) order by p.id desc`,[me,input.text==='preview'])).rows;
+    return {handle:user.handle,photo:user.photo && s.open(user.photo), contacts:rows.map(r=>({...r,preview:r.preview && s.open(r.preview).slice(0,70),photo:r.photo && s.open(r.photo)}))};
   }
   if (action === 'invite') {
     await q.query('select address from chat_users where address=$1 for update',[me]);
