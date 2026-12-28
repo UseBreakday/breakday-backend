@@ -84,6 +84,14 @@ export async function chat(q:Q, s:Secrets, me:string, input:Input, turn?:{url:st
       'image/jpeg':bytes[0]===255 && bytes[1]===216 && bytes[2]===255,
       'image/png':bytes.subarray(0,8).toString('hex')==='89504e470d0a1a0a',
       'application/pdf':bytes.subarray(0,5).toString()==='%PDF-',
+      'audio/wav':bytes.length>=5044 && bytes.length%2===0 &&
+        bytes.toString('latin1',0,4)==='RIFF' && bytes.readUInt32LE(4)===bytes.length-8 &&
+        bytes.toString('latin1',8,16)==='WAVEfmt ' && bytes.readUInt32LE(16)===16 &&
+        bytes.readUInt16LE(20)===1 && bytes.readUInt16LE(22)===1 &&
+        bytes.readUInt32LE(24)===10000 && bytes.readUInt32LE(28)===20000 &&
+        bytes.readUInt16LE(32)===2 && bytes.readUInt16LE(34)===16 &&
+        bytes.toString('latin1',36,40)==='data' && bytes.readUInt32LE(40)===bytes.length-44 &&
+        bytes.subarray(44).some(x=>x!==0),
       'audio/webm':bytes.subarray(0,4).toString('hex')==='1a45dfa3',
       'audio/mp4':bytes.subarray(4,8).toString()==='ftyp',
       'audio/ogg':bytes.subarray(0,4).toString()==='OggS'

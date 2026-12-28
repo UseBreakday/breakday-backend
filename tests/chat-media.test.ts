@@ -37,3 +37,18 @@ test('relay credentials never include the shared secret',async()=>{
   expect(JSON.stringify(answer)).toContain(turn.url);
   expect(JSON.stringify(answer)).not.toContain(turn.secret);
 });
+
+test('voice notes preserve PCM data and reject empty or truncated audio',async()=>{
+  const {q,queries}=fake('accepted');
+  const audio=Buffer.alloc(20044);
+  audio.write('RIFF');audio.writeUInt32LE(20036,4);audio.write('WAVEfmt ',8);
+  audio.writeUInt32LE(16,16);audio.writeUInt16LE(1,20);audio.writeUInt16LE(1,22);
+  audio.writeUInt32LE(10000,24);audio.writeUInt32LE(20000,28);audio.writeUInt16LE(2,32);
+  audio.writeUInt16LE(16,34);audio.write('data',36);audio.writeUInt32LE(20000,40);
+  const attempt=(file:Buffer)=>chat(q,s,'a',{action:'attach',pair:'1',mime:'audio/wav',data:file.toString('base64')});
+  await expect(attempt(audio)).rejects.toThrow(ChatError);
+  audio.writeInt16LE(8192,46);
+  await expect(attempt(audio.subarray(0,8000))).rejects.toThrow(ChatError);
+  await attempt(audio);
+  expect(s.open(queries.at(-1)![4] as string)).toBe(audio.toString('base64'));
+});
