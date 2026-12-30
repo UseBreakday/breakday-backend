@@ -14,6 +14,10 @@ When someone asks to open their savings early, this service tells the one friend
 
 > **Testnet only.** It works with test money, and nobody outside the project has checked its security.
 
+## For judges
+
+**A student can undo a panic withdrawal of tuition money.** This service only sends the messages around it and never controls funds. [Proof for each judging criterion and how Breakday differs](https://github.com/UseBreakday/breakday-deploy#for-judges).
+
 ## What it can't do
 
 It can't move, hold or lock anyone's money. It has no key that controls funds, and it only ever reads the [contract](https://github.com/UseBreakday/breakday-contract). If this service is down, people can still save and open their vaults, because the app talks to the contract directly.
