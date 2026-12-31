@@ -15,8 +15,8 @@ export async function saveDue(db: Db, chain: Chain, log: Log, now = Math.floor(D
       const auto = await chain.autoSave(owner, id), vault = auto && await chain.vault(owner, id);
       if (!auto || !vault || vault.closed || vault.openAt <= now) await db.query('delete from auto_saves where owner = $1 and vault_id = $2', [owner, id]);
       else if (auto.next > now) await later(auto.next);
-      // Nothing is saved while they have asked to open early.
-      else if (vault.earlyAt !== null) await later(now + 3600);
+      // Nothing is saved while they have asked to open early, or while the vault takes nothing from outside it.
+      else if (vault.earlyAt !== null || !vault.accepting) await later(now + 3600);
       else {
         await chain.runAuto(owner, id);
         // Soon after, so the next time is read from the contract.

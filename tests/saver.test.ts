@@ -12,7 +12,7 @@ const run = (at = nowSeconds()) => saveDue(w.db, w.chain, log, at);
 const rows = async () => (await w.db.query<{ next_at: string }>('select next_at from auto_saves')).rows.map(r => Number(r.next_at));
 async function started() {
   const me = await w.signIn();
-  w.chain.put(me.address, ID);
+  w.chain.put(me.address, ID, { accepting: true });
   w.chain.autos.set(`${me.address}/${ID}`, nowSeconds());
   expect((await w.call('PUT', `/v1/vaults/${ID}/auto`, { cookie: me.cookie })).status).toBe(204);
   return me;
@@ -35,6 +35,12 @@ test('waits and tries again when it does not go through', async () => {
 test('saves nothing while an early opening is waiting', async () => {
   const me = await started();
   w.chain.put(me.address, ID, { earlyAt: nowSeconds() + 3600 });
+  await run();
+  expect(w.chain.ran).toEqual([]);
+});
+test('saves nothing while the vault takes no money from outside', async () => {
+  const me = await started();
+  w.chain.put(me.address, ID, { accepting: false });
   await run();
   expect(w.chain.ran).toEqual([]);
 });

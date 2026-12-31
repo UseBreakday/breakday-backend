@@ -18,6 +18,8 @@ export interface Config {
   contractId: string;
   /** The second contract, with more rules and gifts. Empty leaves it out. */
   vaultsContractId: string;
+  /** The contract that does automatic saving. Empty leaves it out. */
+  autoContractId: string;
   startLedger: number;
   signer: Keypair;
   /** Pays the fee to make automatic savings. Without it, none are made. It can move nobody's money anywhere else. */
@@ -80,6 +82,9 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const vaultsContractId = env.VAULTS_CONTRACT_ID?.trim() ?? '';
   if (vaultsContractId && (!StrKey.isValidContract(vaultsContractId) || vaultsContractId === contractId)) wrong.push("VAULTS_CONTRACT_ID isn't the address of the second contract");
 
+  const autoContractId = env.AUTO_CONTRACT_ID?.trim() ?? '';
+  if (autoContractId && (!StrKey.isValidContract(autoContractId) || [contractId, vaultsContractId].includes(autoContractId))) wrong.push("AUTO_CONTRACT_ID isn't the address of the auto-save contract");
+
   let signer = Keypair.random();
   const secret = text('SEP10_SIGNING_SECRET');
   if (secret) {
@@ -138,6 +143,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     rpcUrl: url('RPC_URL'),
     contractId,
     vaultsContractId,
+    autoContractId,
     startLedger: number('CONTRACT_START_LEDGER', '1', 4_294_967_295),
     signer,
     keeper,

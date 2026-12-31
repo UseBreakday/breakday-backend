@@ -9,7 +9,7 @@ export interface Log { info(o: object, m: string): void; warn(o: object, m: stri
 
 /** Follows the contract's events, keeps history, and lines up messages about them. */
 export class Reader {
-  constructor(private readonly db: Db, private readonly chain: Chain, private readonly config: Pick<Config, 'contractId' | 'vaultsContractId' | 'startLedger'>, private readonly log: Log) {}
+  constructor(private readonly db: Db, private readonly chain: Chain, private readonly config: Pick<Config, 'contractId' | 'vaultsContractId' | 'startLedger'> & { autoContractId?: string }, private readonly log: Log) {}
 
   /** Reads until it has caught up. Returns how many new events it saved. */
   async run(): Promise<number> {
@@ -74,7 +74,8 @@ export class Reader {
     if (!r.rowCount) return false;
     // Whether they want receipts is checked when it is sent, where their choices can be read.
     if (e.type === 'deposited' && (await q.query('select 1 from owners where address = $1 and email_verified_at is not null', [e.owner])).rowCount) await queue(q, { once: `receipt:${e.id}`, kind: 'owner_receipt', owner: e.owner, vaultId: e.vaultId, data: { eventId: e.id } });
-    if (e.type === 'contributed') await nudge(q, { once: `added:${e.id}`, kind: 'added', owner: e.owner, vaultId: e.vaultId });
+    // Their own automatic saving arrives this way too, and is no news to them.
+    if (e.type === 'contributed' && e.sender !== this.config.autoContractId) await nudge(q, { once: `added:${e.id}`, kind: 'added', owner: e.owner, vaultId: e.vaultId });
     const friend = (await q.query<{ id: string }>("select id from friends where owner = $1 and vault_id = $2 and removed_at is null and status = 'accepted'", [e.owner, e.vaultId])).rows[0];
     if (friend) {
       const mail = { owner: e.owner, vaultId: e.vaultId, friendId: friend.id };
