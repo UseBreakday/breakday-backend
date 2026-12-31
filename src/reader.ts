@@ -53,7 +53,9 @@ export class Reader {
     const added = await transaction(this.db, async q => {
       let count = 0;
       for (const [key, v] of touched) { const vault = now.get(key); if (vault) await saveVault(q, v.owner, vault); }
-      for (const event of events) if (await this.save(q, event)) count++;
+      // An automatic saving reaches the vault as a contribution, but it is the owner's own money going in.
+      const own = (e: VaultEvent): VaultEvent => (e.type === 'contributed' && e.sender === this.config.autoContractId ? { ...e, type: 'deposited', sender: null } : e);
+      for (const event of events) if (await this.save(q, own(event))) count++;
       const ledger = events.length && page.full ? events.at(-1)!.ledger : page.latestLedger;
       await q.query(
         `insert into reader (cursor, last_ledger, synced_at, gap_before_ledger) values ($1, $2, now(), $3)
@@ -74,8 +76,7 @@ export class Reader {
     if (!r.rowCount) return false;
     // Whether they want receipts is checked when it is sent, where their choices can be read.
     if (e.type === 'deposited' && (await q.query('select 1 from owners where address = $1 and email_verified_at is not null', [e.owner])).rowCount) await queue(q, { once: `receipt:${e.id}`, kind: 'owner_receipt', owner: e.owner, vaultId: e.vaultId, data: { eventId: e.id } });
-    // Their own automatic saving arrives this way too, and is no news to them.
-    if (e.type === 'contributed' && e.sender !== this.config.autoContractId) await nudge(q, { once: `added:${e.id}`, kind: 'added', owner: e.owner, vaultId: e.vaultId });
+    if (e.type === 'contributed') await nudge(q, { once: `added:${e.id}`, kind: 'added', owner: e.owner, vaultId: e.vaultId });
     const friend = (await q.query<{ id: string }>("select id from friends where owner = $1 and vault_id = $2 and removed_at is null and status = 'accepted'", [e.owner, e.vaultId])).rows[0];
     if (friend) {
       const mail = { owner: e.owner, vaultId: e.vaultId, friendId: friend.id };

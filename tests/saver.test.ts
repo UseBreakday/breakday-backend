@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { SECOND } from '../src/chain.js';
 import { saveDue } from '../src/saver.js';
-import { nowSeconds, world, type World } from './helpers.js';
+import { AUTO, nowSeconds, world, type World } from './helpers.js';
 
 const ID = SECOND;
 let w: World;
@@ -56,4 +56,10 @@ test('forgets it once stopped or the vault is opened', async () => {
 });
 test('asks for a signed-in owner', async () => {
   expect((await w.call('PUT', `/v1/vaults/${ID}/auto`)).status).toBe(401);
+});
+test('records an automatic saving as their own money going in', async () => {
+  const me = await started();
+  w.chain.emit2('contributed', me.address, 0, { from: AUTO, amount: 10_000_000n, balance: 260_000_000n });
+  await w.reader.run();
+  expect((await w.db.query('select type, sender from events')).rows).toEqual([{ type: 'deposited', sender: null }]);
 });
