@@ -1,3 +1,4 @@
+import { Keypair } from '@stellar/stellar-sdk';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { SECOND } from '../src/chain.js';
 import { saveDue } from '../src/saver.js';
@@ -62,4 +63,9 @@ test('records an automatic saving as their own money going in', async () => {
   w.chain.emit2('contributed', me.address, ID, { from: AUTO, amount: 10_000_000n, balance: 260_000_000n });
   await w.reader.run();
   expect((await w.db.query('select type, sender from events')).rows).toEqual([{ type: 'deposited', sender: null }]);
+});
+test('offers automatic saving only when it can be run', async () => {
+  expect((await w.call('GET', '/v1/features')).body.auto).toBe(false);
+  const on = await world({ KEEPER_SECRET: Keypair.random().secret() });
+  try { expect((await on.call('GET', '/v1/features')).body.auto).toBe(true); } finally { await on.end(); }
 });

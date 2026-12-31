@@ -263,7 +263,7 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
   });
 
   /** What is switched on, so the app never offers something that can't happen yet. */
-  app.get('/v1/features', { schema: { response: answers(T.Object({ emails: T.Boolean(), push: T.Union([T.String(), T.Null()]) })) } }, async () => ({ emails: config.mail.provider !== 'off', push: config.push?.publicKey ?? null }));
+  app.get('/v1/features', { schema: { response: answers(T.Object({ emails: T.Boolean(), push: T.Union([T.String(), T.Null()]), auto: T.Boolean() })) } }, async () => ({ emails: config.mail.provider !== 'off', push: config.push?.publicKey ?? null, auto: Boolean(config.keeper && config.autoContractId) }));
 
   /** For showing amounts in other currencies. Savings are always USDC. */
   app.get('/v1/rates', { schema: { response: answers(T.Object({ perUsd: T.Record(T.String(), T.Number()), sourceAt: T.Integer() })) } }, async () => {
