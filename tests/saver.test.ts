@@ -59,7 +59,7 @@ test('asks for a signed-in owner', async () => {
 });
 test('records an automatic saving as their own money going in', async () => {
   const me = await started();
-  w.chain.emit2('contributed', me.address, 0, { from: AUTO, amount: 10_000_000n, balance: 260_000_000n });
+  w.chain.emit2('contributed', me.address, ID, { from: AUTO, amount: 10_000_000n, balance: 260_000_000n });
   await w.reader.run();
   expect((await w.db.query('select type, sender from events')).rows).toEqual([{ type: 'deposited', sender: null }]);
 });
