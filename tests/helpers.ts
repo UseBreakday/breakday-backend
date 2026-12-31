@@ -28,6 +28,15 @@ export class FakeChain implements Chain {
   list: RawEvent[] = [];
   vaults = new Map<string, Vault>();
   gifts = new Map<string, Gift>();
+  autos = new Map<string, number>();
+  ran: string[] = [];
+  refuse = false;
+  async autoSave(owner: string, id: number) { const next = this.autos.get(`${owner}/${id}`); return next === undefined ? null : { next }; }
+  async runAuto(owner: string, id: number) {
+    if (this.refuse) throw new Error('not enough in the wallet');
+    this.ran.push(`${owner}/${id}`);
+    this.autos.set(`${owner}/${id}`, nowSeconds() + 86_400);
+  }
   async gift(giver: string, id: number) { return this.gifts.get(`${giver}/${id}`) ?? null; }
   async passphrase() { return Networks.TESTNET; }
   async ledgers() { return { latest: this.latest, oldest: this.oldest }; }

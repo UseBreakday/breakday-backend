@@ -20,7 +20,7 @@ When someone asks to open their savings early, this service tells the one friend
 
 ## What it can't do
 
-It can't move, hold or lock anyone's money. It has no key that controls funds, and it only ever reads the [contract](https://github.com/UseBreakday/breakday-contract). If this service is down, people can still save and open their vaults, because the app talks to the contract directly.
+It can't take, hold or lock anyone's money, and it has no key that controls funds. It reads the [contract](https://github.com/UseBreakday/breakday-contract) and sends one kind of transaction: making an automatic saving that the owner set up, which the contract only allows from their wallet into their own vault. That needs `KEEPER_SECRET`, an account that pays the network fee, and is off without it. If this service is down, people can still save and open their vaults, because the app talks to the contract directly.
 
 ## Run it
 

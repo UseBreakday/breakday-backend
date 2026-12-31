@@ -5,6 +5,7 @@ import type { Db } from './db.js';
 import type { Mailer } from './mailer.js';
 import { deliverWith, Pusher } from './push.js';
 import { refreshRates } from './rates.js';
+import { saveDue } from './saver.js';
 import { Reader, type Log } from './reader.js';
 import { Sender } from './sender.js';
 import type { Secrets } from './secrets.js';
@@ -31,6 +32,7 @@ export function startWorker(parts: { db: Db; chain: Chain; mailer: Mailer; secre
       try {
         const read = await attempt('read events', () => reader.run());
         const mails = config.mail.provider !== 'off';
+        if (config.keeper) await attempt('automatic savings', () => saveDue(db, chain, log));
         if ((mails || pusher) && Date.now() - planned > 300_000 && await attempt('plan reminders', () => remindPlans(db, secrets))) planned = Date.now();
         // With both off, nothing is lined up either, so old ones can't all go out the day they are turned on.
         if (mails || pusher) await attempt('reminders', () => remind(db));

@@ -20,6 +20,8 @@ export interface Config {
   vaultsContractId: string;
   startLedger: number;
   signer: Keypair;
+  /** Pays the fee to make automatic savings. Without it, none are made. It can move nobody's money anywhere else. */
+  keeper: Keypair | null;
   homeDomain: string;
   encryptionKeys: Map<string, Buffer>;
   currentKey: string;
@@ -88,6 +90,13 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     else wrong.push("SEP10_SIGNING_SECRET must be a Stellar secret key, or 32 random bytes in base64");
   }
 
+  let keeper: Keypair | null = null;
+  const keeperSecret = env.KEEPER_SECRET?.trim();
+  if (keeperSecret) {
+    if (StrKey.isValidEd25519SecretSeed(keeperSecret)) keeper = Keypair.fromSecret(keeperSecret);
+    else wrong.push('KEEPER_SECRET must be a Stellar secret key');
+  }
+
   // "2:newkey,1:oldkey". The first one locks new data, and the rest can still unlock old data.
   const encryptionKeys = new Map<string, Buffer>();
   for (const part of text('EMAIL_ENCRYPTION_KEY').split(',').filter(Boolean)) {
@@ -131,6 +140,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     vaultsContractId,
     startLedger: number('CONTRACT_START_LEDGER', '1', 4_294_967_295),
     signer,
+    keeper,
     homeDomain: text('HOME_DOMAIN', new URL(webUrl).host),
     encryptionKeys,
     currentKey: encryptionKeys.keys().next().value ?? '1',

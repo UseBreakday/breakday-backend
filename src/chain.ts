@@ -1,4 +1,4 @@
-import { Account, Address, BASE_FEE, Contract, nativeToScVal, rpc, scValToNative, StrKey, TransactionBuilder } from '@stellar/stellar-sdk';
+import { Account, Address, BASE_FEE, Contract, Keypair, nativeToScVal, rpc, scValToNative, StrKey, TransactionBuilder } from '@stellar/stellar-sdk';
 import type { Config } from './config.js';
 
 /**
@@ -14,7 +14,7 @@ export interface Vault {
 }
 export const EVENT_TYPES = ['created', 'deposited', 'early_asked', 'early_cancelled', 'opened', 'contributed', 'taken'] as const;
 /** Real, but nothing we keep. The gift that matters arrives as a vault, with its own events. */
-const OTHERS = ['accepting_set', 'given', 'accepted', 'taken_back'];
+const OTHERS = ['accepting_set', 'given', 'accepted', 'taken_back', 'auto_started', 'auto_stopped'];
 export type EventType = (typeof EVENT_TYPES)[number];
 export interface VaultEvent {
   id: string; type: EventType; owner: string; vaultId: number; amount: bigint | null; earlyAt: number | null; sender: string | null;
@@ -23,13 +23,21 @@ export interface VaultEvent {
 export interface RawEvent { id: string; contractId: string; topics: unknown[]; data: unknown; at: number; ledger: number; txHash: string }
 export interface Page { events: RawEvent[]; cursor: string; latestLedger: number; oldestLedger: number; full: boolean }
 
-/** The only things this service asks Stellar for. It can read, and has no way to send. */
+/** When the next automatic saving on a vault may be made. */
+export interface AutoSave { next: number }
+
+/**
+ * The only things this service asks Stellar for. It reads, and sends one kind of transaction: making an automatic
+ * saving the owner set up, which the contract only allows from their wallet into their own vault.
+ */
 export interface Chain {
   events(from: { cursor: string } | { ledger: number }): Promise<Page>;
   ledgers(): Promise<{ latest: number; oldest: number }>;
   vault(owner: string, id: number): Promise<Vault | null>;
   gift(giver: string, id: number): Promise<Gift | null>;
   passphrase(): Promise<string>;
+  autoSave(owner: string, id: number): Promise<AutoSave | null>;
+  runAuto(owner: string, id: number): Promise<void>;
 }
 
 const PAGE = 100;
@@ -62,7 +70,7 @@ export function decode(raw: RawEvent, contracts: Contracts): VaultEvent | null {
 
 export class StellarChain implements Chain {
   private readonly server: rpc.Server;
-  constructor(private readonly config: Pick<Config, 'rpcUrl' | 'contractId' | 'vaultsContractId' | 'passphrase'>) {
+  constructor(private readonly config: Pick<Config, 'rpcUrl' | 'contractId' | 'vaultsContractId' | 'passphrase'> & { keeper?: Keypair | null }) {
     this.server = new rpc.Server(config.rpcUrl, { timeout: 15_000, allowHttp: config.rpcUrl.startsWith('http://') });
   }
   async passphrase() { return (await this.server.getNetwork()).passphrase; }
@@ -92,6 +100,24 @@ export class StellarChain implements Chain {
     }
     if (!sim.result) throw new Error('Stellar sent an empty answer');
     return scValToNative(sim.result.retval) as Record<string, unknown>;
+  }
+  async autoSave(owner: string, id: number): Promise<AutoSave | null> {
+    if (id < SECOND || !this.config.vaultsContractId) return null;
+    const a = await this.one(this.config.vaultsContractId, 'get_auto', owner, id - SECOND, 0);
+    return a ? { next: Number(a.next) } : null;
+  }
+  /** Sends `run_auto`, paying the network fee from the keeper's own account. */
+  async runAuto(owner: string, id: number): Promise<void> {
+    const { keeper, vaultsContractId, passphrase } = this.config;
+    if (!keeper || !vaultsContractId) throw new Error('Automatic saving is not set up here');
+    const tx = new TransactionBuilder(await this.server.getAccount(keeper.publicKey()), { fee: BASE_FEE, networkPassphrase: passphrase })
+      .addOperation(new Contract(vaultsContractId).call('run_auto', new Address(owner).toScVal(), nativeToScVal(id - SECOND, { type: 'u32' }))).setTimeout(60).build();
+    const ready = await this.server.prepareTransaction(tx);
+    ready.sign(keeper);
+    const sent = await this.server.sendTransaction(ready);
+    if (sent.status !== 'PENDING') throw new Error(`Stellar did not take the transaction: ${sent.status}`);
+    const done = await this.server.pollTransaction(sent.hash, { attempts: 15 });
+    if (done.status !== 'SUCCESS') throw new Error(`The saving did not go through: ${done.status}`);
   }
   async gift(giver: string, id: number): Promise<Gift | null> {
     if (!this.config.vaultsContractId) return null;
