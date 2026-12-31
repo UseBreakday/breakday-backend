@@ -18,8 +18,12 @@ export interface Config {
   contractId: string;
   /** The second contract, with more rules and gifts. Empty leaves it out. */
   vaultsContractId: string;
+  /** The contract that does automatic saving. Empty leaves it out. */
+  autoContractId: string;
   startLedger: number;
   signer: Keypair;
+  /** Pays the fee to make automatic savings. Without it, none are made. It can move nobody's money anywhere else. */
+  keeper: Keypair | null;
   homeDomain: string;
   encryptionKeys: Map<string, Buffer>;
   currentKey: string;
@@ -78,6 +82,9 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const vaultsContractId = env.VAULTS_CONTRACT_ID?.trim() ?? '';
   if (vaultsContractId && (!StrKey.isValidContract(vaultsContractId) || vaultsContractId === contractId)) wrong.push("VAULTS_CONTRACT_ID isn't the address of the second contract");
 
+  const autoContractId = env.AUTO_CONTRACT_ID?.trim() ?? '';
+  if (autoContractId && (!StrKey.isValidContract(autoContractId) || [contractId, vaultsContractId].includes(autoContractId))) wrong.push("AUTO_CONTRACT_ID isn't the address of the auto-save contract");
+
   let signer = Keypair.random();
   const secret = text('SEP10_SIGNING_SECRET');
   if (secret) {
@@ -86,6 +93,13 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     // 32 random bytes are a key too, and hosts can make those by themselves so nobody has to copy one around.
     else if (raw.length === 32 && raw.toString('base64') === secret) signer = Keypair.fromRawEd25519Seed(raw);
     else wrong.push("SEP10_SIGNING_SECRET must be a Stellar secret key, or 32 random bytes in base64");
+  }
+
+  let keeper: Keypair | null = null;
+  const keeperSecret = env.KEEPER_SECRET?.trim();
+  if (keeperSecret) {
+    if (StrKey.isValidEd25519SecretSeed(keeperSecret)) keeper = Keypair.fromSecret(keeperSecret);
+    else wrong.push('KEEPER_SECRET must be a Stellar secret key');
   }
 
   // "2:newkey,1:oldkey". The first one locks new data, and the rest can still unlock old data.
@@ -129,8 +143,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     rpcUrl: url('RPC_URL'),
     contractId,
     vaultsContractId,
+    autoContractId,
     startLedger: number('CONTRACT_START_LEDGER', '1', 4_294_967_295),
     signer,
+    keeper,
     homeDomain: text('HOME_DOMAIN', new URL(webUrl).host),
     encryptionKeys,
     currentKey: encryptionKeys.keys().next().value ?? '1',

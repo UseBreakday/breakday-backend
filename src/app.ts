@@ -197,7 +197,7 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
     const address = await owner(req);
     await transaction(db, async q => {
       await q.query('delete from outbox where owner = $1 and sent_at is null', [address]);
-      for (const table of ['messages', 'friends', 'plans', 'skips', 'sessions'] as const) await q.query(`delete from ${table} where ${table === 'sessions' ? 'address' : 'owner'} = $1`, [address]);
+      for (const table of ['messages', 'friends', 'plans', 'auto_saves', 'skips', 'sessions'] as const) await q.query(`delete from ${table} where ${table === 'sessions' ? 'address' : 'owner'} = $1`, [address]);
       await leave(q, address);
       await q.query('delete from pots where owner = $1', [address]);
       await q.query('delete from notes where sender = $1', [address]);
@@ -343,6 +343,13 @@ export async function buildApp({ config, db, chain, secrets, logger = false }: P
       await saveVault(q, address, vault);
       await q.query('insert into plans (owner, vault_id, amount, step, every, gap, starts, paused) values ($1,$2,$3,$4,$5,$6,$7,$8) on conflict (owner, vault_id) do update set amount = excluded.amount, step = excluded.step, every = excluded.every, gap = excluded.gap, starts = excluded.starts, paused = excluded.paused', [address, id, p.amount, p.step, p.every, p.gap, p.starts, p.paused]);
     });
+    return reply.code(204).send(null);
+  });
+  // Called after the owner starts or stops automatic saving in their wallet. What the contract says is what counts.
+  app.put('/v1/vaults/:id/auto', { ...tight(30), schema: { params: VaultId, response: done } }, async (req, reply) => {
+    const address = await owner(req), { id } = req.params, auto = await chain.autoSave(address, id);
+    if (auto) await db.query('insert into auto_saves (owner, vault_id, next_at) values ($1,$2,$3) on conflict (owner, vault_id) do update set next_at = excluded.next_at', [address, id, auto.next]);
+    else await db.query('delete from auto_saves where owner = $1 and vault_id = $2', [address, id]);
     return reply.code(204).send(null);
   });
   app.delete('/v1/vaults/:id/plan', { schema: { params: VaultId, response: done } }, async (req, reply) => {

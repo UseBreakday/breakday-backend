@@ -9,7 +9,7 @@ export interface Log { info(o: object, m: string): void; warn(o: object, m: stri
 
 /** Follows the contract's events, keeps history, and lines up messages about them. */
 export class Reader {
-  constructor(private readonly db: Db, private readonly chain: Chain, private readonly config: Pick<Config, 'contractId' | 'vaultsContractId' | 'startLedger'>, private readonly log: Log) {}
+  constructor(private readonly db: Db, private readonly chain: Chain, private readonly config: Pick<Config, 'contractId' | 'vaultsContractId' | 'startLedger'> & { autoContractId?: string }, private readonly log: Log) {}
 
   /** Reads until it has caught up. Returns how many new events it saved. */
   async run(): Promise<number> {
@@ -53,7 +53,9 @@ export class Reader {
     const added = await transaction(this.db, async q => {
       let count = 0;
       for (const [key, v] of touched) { const vault = now.get(key); if (vault) await saveVault(q, v.owner, vault); }
-      for (const event of events) if (await this.save(q, event)) count++;
+      // An automatic saving reaches the vault as a contribution, but it is the owner's own money going in.
+      const own = (e: VaultEvent): VaultEvent => (e.type === 'contributed' && e.sender === this.config.autoContractId ? { ...e, type: 'deposited', sender: null } : e);
+      for (const event of events) if (await this.save(q, own(event))) count++;
       const ledger = events.length && page.full ? events.at(-1)!.ledger : page.latestLedger;
       await q.query(
         `insert into reader (cursor, last_ledger, synced_at, gap_before_ledger) values ($1, $2, now(), $3)

@@ -12,10 +12,11 @@ import { Sender } from '../src/sender.js';
 
 export const CONTRACT = 'CDNW44BQFC3Z2P3C4VS66YCPOQME3M32WVJF7ZFL3LKDFUNAJFGIBGAV';
 export const VAULTS = 'CCILSO3W3TLQHSCKO23IOR75WZUMI7ALKVVWF55ZIRI7PXABMOZHVT5G';
+export const AUTO = 'CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM';
 export const WEB = 'http://localhost:5173';
 export const env = (more: Record<string, string> = {}) => ({
   NODE_ENV: 'test', DATABASE_URL: process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:5432/postgres', WEB_URL: WEB, API_URL: 'http://localhost:8080',
-  RPC_URL: 'http://localhost:1', CONTRACT_ID: CONTRACT, VAULTS_CONTRACT_ID: VAULTS, CONTRACT_START_LEDGER: '100', SEP10_SIGNING_SECRET: Keypair.random().secret(),
+  RPC_URL: 'http://localhost:1', CONTRACT_ID: CONTRACT, VAULTS_CONTRACT_ID: VAULTS, AUTO_CONTRACT_ID: AUTO, CONTRACT_START_LEDGER: '100', SEP10_SIGNING_SECRET: Keypair.random().secret(),
   EMAIL_ENCRYPTION_KEY: `1:${randomBytes(32).toString('base64')}`, HASH_KEY: randomBytes(32).toString('base64'), PUSH_KEY: randomBytes(32).toString('base64'), ...more,
 });
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -28,6 +29,15 @@ export class FakeChain implements Chain {
   list: RawEvent[] = [];
   vaults = new Map<string, Vault>();
   gifts = new Map<string, Gift>();
+  autos = new Map<string, number>();
+  ran: string[] = [];
+  refuse = false;
+  async autoSave(owner: string, id: number) { const next = this.autos.get(`${owner}/${id}`); return next === undefined ? null : { next }; }
+  async runAuto(owner: string, id: number) {
+    if (this.refuse) throw new Error('not enough in the wallet');
+    this.ran.push(`${owner}/${id}`);
+    this.autos.set(`${owner}/${id}`, nowSeconds() + 86_400);
+  }
   async gift(giver: string, id: number) { return this.gifts.get(`${giver}/${id}`) ?? null; }
   async passphrase() { return Networks.TESTNET; }
   async ledgers() { return { latest: this.latest, oldest: this.oldest }; }
