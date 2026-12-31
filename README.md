@@ -170,6 +170,10 @@ npm run test:live           # reads the real contract on Testnet
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately, as [SECURITY.md](SECURITY.md) explains.
 
+## Design
+
+Breakday's UI was designed by [DesignByDami](https://github.com/DesignByDami).
+
 ## Licence
 
 [MIT](LICENSE)
